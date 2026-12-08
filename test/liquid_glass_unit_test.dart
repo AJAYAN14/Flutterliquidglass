@@ -66,7 +66,7 @@ void main() {
       );
 
       final singleSampleValues = baseParams.toPhysicalUniformValues();
-      expect(singleSampleValues.length, 13);
+      expect(singleSampleValues.length, 14);
       expect(singleSampleValues[0], 20.0); // uOrigin.x
       expect(singleSampleValues[1], 40.0); // uOrigin.y
       expect(singleSampleValues[2], 400.0); // uRectSize.x
@@ -77,6 +77,7 @@ void main() {
       expect(singleSampleValues[10], 1.0); // uDepthEffect
       expect(singleSampleValues[11], 800.0); // uScreenSize.x
       expect(singleSampleValues[12], 1600.0); // uScreenSize.y
+      expect(singleSampleValues[13], 0.0); // uRotation
 
       const dispersionParams = LensShaderParams(
         screenSize: Size(400.0, 800.0),
@@ -90,8 +91,8 @@ void main() {
       );
 
       final dispersionValues = dispersionParams.toPhysicalUniformValues();
-      expect(dispersionValues.length, 14);
-      expect(dispersionValues[13], 1.25);
+      expect(dispersionValues.length, 15);
+      expect(dispersionValues[14], 1.25);
     });
 
     test('GlassColorControls 恒等矩阵与鲜艳增强矩阵维度正确', () {
@@ -115,6 +116,70 @@ void main() {
       const s2 = GlassInnerShadow(radius: 40.0, offset: Offset(0.0, 40.0));
       final mid = GlassInnerShadow.lerp(s1, s2, 0.5);
       expect(mid.radius, closeTo(32.0, 1e-6));
+
+      // 默认阴影偏移应自动随 radius 联动
+      const autoInner = GlassInnerShadow(radius: 16.0);
+      expect(autoInner.offset, const Offset(0.0, 16.0));
+      const autoOuter = GlassShadow(radius: 18.0);
+      expect(autoOuter.offset, const Offset(0.0, 3.0));
+    });
+
+    test('GlassBackdropTransform 矩阵将焦点映射至容器中心并按倍率放大', () {
+      expect(GlassBackdropTransform.identity.isEnabled, isFalse);
+      expect(
+        GlassBackdropTransform.identity.toImageFilter(const Offset(64.0, 48.0)),
+        isNull,
+      );
+
+      const transform = GlassBackdropTransform(
+        scale: 1.5,
+        focalPointOffset: Offset(0.0, 80.0),
+      );
+      expect(transform.isEnabled, isTrue);
+
+      const center = Offset(200.0, 300.0);
+      final matrix = transform.toMatrix(center);
+
+      // 焦点（容器中心正下方 80dp）应精确映射回容器中心
+      final focalPoint = center + transform.focalPointOffset;
+      final mappedFocal = MatrixUtils.transformPoint(matrix, focalPoint);
+      expect(mappedFocal.dx, closeTo(center.dx, 1e-6));
+      expect(mappedFocal.dy, closeTo(center.dy, 1e-6));
+
+      // 焦点周围偏移 (10, -6) 应被放大 1.5 倍至 (15, -9)
+      const delta = Offset(10.0, -6.0);
+      final mappedSample = MatrixUtils.transformPoint(
+        matrix,
+        focalPoint + delta,
+      );
+      expect(mappedSample.dx, closeTo(center.dx + 15.0, 1e-6));
+      expect(mappedSample.dy, closeTo(center.dy - 9.0, 1e-6));
+
+      final copied = transform.copyWith(scale: 2.0);
+      expect(copied == transform, isFalse);
+      expect(copied.scale, 2.0);
+      expect(copied.focalPointOffset, const Offset(0.0, 80.0));
+    });
+
+    test('InteractiveHighlightShaderParams 正确执行预乘与坐标钳制', () {
+      const params = InteractiveHighlightShaderParams(
+        size: Size(200.0, 64.0),
+        color: Color.fromRGBO(255, 255, 255, 0.15),
+        radius: 96.0,
+        position: Offset(260.0, -10.0),
+      );
+
+      final values = params.toUniformValues();
+      expect(values.length, 9);
+      expect(values[0], 200.0);
+      expect(values[1], 64.0);
+      expect(values[2], closeTo(0.15, 1e-3));
+      expect(values[3], closeTo(0.15, 1e-3));
+      expect(values[4], closeTo(0.15, 1e-3));
+      expect(values[5], closeTo(0.15, 1e-3));
+      expect(values[6], 96.0);
+      expect(values[7], 200.0);
+      expect(values[8], 0.0);
     });
   });
 }

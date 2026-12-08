@@ -41,13 +41,11 @@ class _LiquidToggleState extends State<LiquidToggle>
   static const double _thumbHeight = 24.0;
   static const double _dragWidth = 20.0;
   static const double _padding = 2.0;
-  static const double _hitPadding = 10.0;
 
   late final DampedDragAnimation _dragAnimation;
   double _fraction = 0.0;
   int? _activePointerId;
   bool _didDrag = false;
-  double _accumulatedDragX = 0.0;
 
   @override
   void initState() {
@@ -58,6 +56,7 @@ class _LiquidToggleState extends State<LiquidToggle>
       initialValue: _fraction,
       minValue: 0.0,
       maxValue: 1.0,
+      visibilityThreshold: 0.001,
       initialScale: 1.0,
       pressedScale: 1.5,
     );
@@ -85,7 +84,6 @@ class _LiquidToggleState extends State<LiquidToggle>
     if (_activePointerId != null) return;
     _activePointerId = event.pointer;
     _didDrag = false;
-    _accumulatedDragX = 0.0;
     _dragAnimation.press();
   }
 
@@ -94,8 +92,7 @@ class _LiquidToggleState extends State<LiquidToggle>
     final dx = event.delta.dx;
     if (dx == 0.0) return;
 
-    _accumulatedDragX += dx.abs();
-    if (_accumulatedDragX > 3.0) {
+    if (!_didDrag) {
       _didDrag = true;
     }
 
@@ -157,102 +154,189 @@ class _LiquidToggleState extends State<LiquidToggle>
           onHorizontalDragStart: (_) {},
           onHorizontalDragUpdate: (_) {},
           onHorizontalDragEnd: (_) {},
-          child: Padding(
-            padding: const EdgeInsets.all(_hitPadding),
-            child: AnimatedBuilder(
-              animation: _dragAnimation,
-              builder: (BuildContext context, _) {
-                final fraction = _dragAnimation.value.clamp(0.0, 1.0);
-                final progress = _dragAnimation.pressProgress;
-                final currentTrackColor =
-                    Color.lerp(trackColor, accentColor, fraction)!;
+          child: AnimatedBuilder(
+            animation: _dragAnimation,
+            builder: (BuildContext context, _) {
+              final fraction = _dragAnimation.value.clamp(0.0, 1.0);
+              final progress = _dragAnimation.pressProgress;
+              final currentTrackColor =
+                  Color.lerp(trackColor, accentColor, fraction)!;
 
-                final v = _dragAnimation.velocity / 50.0;
-                final scaleX =
-                    _dragAnimation.scaleX / (1.0 - (v * 0.75).clamp(-0.2, 0.2));
-                final scaleY =
-                    _dragAnimation.scaleY * (1.0 - (v * 0.25).clamp(-0.2, 0.2));
+              final v = _dragAnimation.velocity / 50.0;
+              final scaleX =
+                  _dragAnimation.scaleX / (1.0 - (v * 0.75).clamp(-0.2, 0.2));
+              final scaleY =
+                  _dragAnimation.scaleY * (1.0 - (v * 0.25).clamp(-0.2, 0.2));
 
-                final tx = isLtr
-                    ? ui.lerpDouble(_padding, _padding + _dragWidth, fraction)!
-                    : ui.lerpDouble(
-                        _trackWidth - _thumbWidth - _padding,
-                        _trackWidth - _thumbWidth - _padding - _dragWidth,
-                        fraction,
-                      )!;
+              final tx = isLtr
+                  ? ui.lerpDouble(_padding, _padding + _dragWidth, fraction)!
+                  : ui.lerpDouble(
+                      _trackWidth - _thumbWidth - _padding,
+                      _trackWidth - _thumbWidth - _padding - _dragWidth,
+                      fraction,
+                    )!;
 
-                final transform = Matrix4.identity()
-                  ..scaleByDouble(scaleX, scaleY, 1.0, 1.0);
+              final transform = Matrix4.identity()
+                ..scaleByDouble(scaleX, scaleY, 1.0, 1.0);
 
-                return SizedBox(
-                  width: _trackWidth,
-                  height: _trackHeight,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    alignment: Alignment.centerLeft,
-                    children: <Widget>[
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: currentTrackColor,
-                          borderRadius:
-                              BorderRadius.circular(_trackHeight * 0.5),
-                        ),
-                        child: const SizedBox(
-                          width: _trackWidth,
-                          height: _trackHeight,
-                        ),
+              // 静止纯白态表面完全不透明，跳过不可见的离屏高斯模糊以降低 GPU 开销
+              final blurEffect = progress <= 0.001
+                  ? GlassBlur.none
+                  : GlassBlur(radius: 8.0 * (1.0 - progress));
+
+              return SizedBox(
+                width: _trackWidth,
+                height: _trackHeight,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.centerLeft,
+                  children: <Widget>[
+                    CustomPaint(
+                      size: const Size(_trackWidth, _trackHeight),
+                      painter: _LiquidToggleTrackPainter(
+                        color: currentTrackColor,
+                        pressProgress: progress,
+                        thumbLeft: tx,
+                        thumbScaleX: scaleX,
+                        thumbScaleY: scaleY,
                       ),
-                      Positioned(
-                        left: tx,
-                        child: Transform(
-                          alignment: Alignment.center,
-                          transform: transform,
-                          child: LiquidGlass(
-                            borderRadius:
-                                BorderRadius.circular(_thumbHeight * 0.5),
-                            effects: GlassEffects(
-                              blur: GlassBlur(radius: 8.0 * (1.0 - progress)),
-                              lens: GlassLens(
-                                refractionHeight: 5.0 * progress,
-                                refractionAmount: 10.0 * progress,
-                                enableChromaticAberration: true,
-                              ),
+                    ),
+                    Positioned(
+                      left: tx,
+                      child: Transform(
+                        alignment: Alignment.center,
+                        transform: transform,
+                        child: LiquidGlass(
+                          borderRadius:
+                              BorderRadius.circular(_thumbHeight * 0.5),
+                          effects: GlassEffects(
+                            blur: blurEffect,
+                            lens: GlassLens(
+                              refractionHeight: 5.0 * progress,
+                              refractionAmount: 10.0 * progress,
+                              enableChromaticAberration: true,
                             ),
-                            highlight: GlassHighlight(
-                              width: 0.5 / 1.5,
-                              blurRadius: 0.25 / 1.5,
-                              alpha: progress,
-                              style: const AmbientHighlightStyle(),
-                            ),
-                            shadow: const GlassShadow(
-                              radius: 4.0,
-                              offset: Offset(0.0, 4.0 / 6.0),
-                              color: Color(0x0D000000),
-                            ),
-                            innerShadow: GlassInnerShadow(
-                              radius: 4.0 * progress,
-                              offset: Offset(0.0, 4.0 * progress),
-                              alpha: progress,
-                            ),
-                            surfaceColor: Colors.white.withValues(
-                              alpha: (1.0 - progress).clamp(0.0, 1.0),
-                            ),
-                            backdropKey: widget.backdropKey,
-                            child: const SizedBox(
-                              width: _thumbWidth,
-                              height: _thumbHeight,
-                            ),
+                          ),
+                          highlight: GlassHighlight(
+                            width: 0.5 / 1.5,
+                            blurRadius: 0.25 / 1.5,
+                            alpha: progress,
+                            style: const AmbientHighlightStyle(),
+                          ),
+                          shadow: const GlassShadow(
+                            radius: 4.0,
+                            offset: Offset(0.0, 4.0 / 6.0),
+                            color: Color(0x0D000000),
+                          ),
+                          innerShadow: GlassInnerShadow(
+                            radius: 4.0 * progress,
+                            offset: Offset(0.0, 4.0 * progress),
+                            alpha: progress,
+                          ),
+                          surfaceColor: Colors.white.withValues(
+                            alpha: (1.0 - progress).clamp(0.0, 1.0),
+                          ),
+                          backdropKey: widget.backdropKey,
+                          child: const SizedBox(
+                            width: _thumbWidth,
+                            height: _thumbHeight,
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                );
-              },
-            ),
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),
     );
+  }
+}
+
+/// 开关轨道绘制器。
+///
+/// 静止态直接绘制完整胶囊轨道；按压放大时将滑块覆盖区域挖空，
+/// 并在滑块内部以滑块中心为原点按 `(lerp(2/3, 0.75, p), lerp(0, 0.75, p))`
+/// 缩放绘制轨道，供上层透镜折射采样，同时保持滑块外部轨道维持原始尺寸。
+final class _LiquidToggleTrackPainter extends CustomPainter {
+  const _LiquidToggleTrackPainter({
+    required this.color,
+    required this.pressProgress,
+    required this.thumbLeft,
+    required this.thumbScaleX,
+    required this.thumbScaleY,
+  });
+
+  static const double _trackWidth = 64.0;
+  static const double _trackHeight = 28.0;
+  static const double _thumbWidth = 40.0;
+  static const double _thumbHeight = 24.0;
+
+  final Color color;
+  final double pressProgress;
+  final double thumbLeft;
+  final double thumbScaleX;
+  final double thumbScaleY;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final trackRRect = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(0.0, 0.0, _trackWidth, _trackHeight),
+      const Radius.circular(_trackHeight * 0.5),
+    );
+    final paint = Paint()
+      ..color = color
+      ..isAntiAlias = true;
+
+    if (pressProgress <= 0.001) {
+      canvas.drawRRect(trackRRect, paint);
+      return;
+    }
+
+    final thumbCenter = Offset(
+      thumbLeft + _thumbWidth * 0.5,
+      _trackHeight * 0.5,
+    );
+    final scaledThumbRRect = RRect.fromRectXY(
+      Rect.fromCenter(
+        center: thumbCenter,
+        width: _thumbWidth * thumbScaleX,
+        height: _thumbHeight * thumbScaleY,
+      ),
+      (_thumbHeight * 0.5) * thumbScaleX,
+      (_thumbHeight * 0.5) * thumbScaleY,
+    );
+
+    // 滑块外部保留 100% 原始轨道
+    final outerTrackPath = Path.combine(
+      PathOperation.difference,
+      Path()..addRRect(trackRRect),
+      Path()..addRRect(scaledThumbRRect),
+    );
+    canvas.drawPath(outerTrackPath, paint);
+
+    // 滑块内部按压时绘制内缩轨道供液态玻璃透镜折射
+    final innerScaleX = ui.lerpDouble(2.0 / 3.0, 0.75, pressProgress)!;
+    final innerScaleY = ui.lerpDouble(0.0, 0.75, pressProgress)!;
+    if (innerScaleY > 0.001) {
+      canvas.save();
+      canvas.clipRRect(scaledThumbRRect);
+      canvas.translate(thumbCenter.dx, thumbCenter.dy);
+      canvas.scale(innerScaleX, innerScaleY);
+      canvas.translate(-thumbCenter.dx, -thumbCenter.dy);
+      canvas.drawRRect(trackRRect, paint);
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidToggleTrackPainter oldDelegate) {
+    return color != oldDelegate.color ||
+        pressProgress != oldDelegate.pressProgress ||
+        thumbLeft != oldDelegate.thumbLeft ||
+        thumbScaleX != oldDelegate.thumbScaleX ||
+        thumbScaleY != oldDelegate.thumbScaleY;
   }
 }

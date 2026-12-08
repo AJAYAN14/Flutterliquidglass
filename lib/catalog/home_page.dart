@@ -17,7 +17,10 @@ class CatalogHomePage extends StatelessWidget {
 
   void _open(BuildContext context, Widget page) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => page),
+      MaterialPageRoute<void>(
+        allowSnapshotting: false,
+        builder: (_) => page,
+      ),
     );
   }
 

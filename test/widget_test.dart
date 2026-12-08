@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_liquid_glass/catalog/destinations/dialog_page.dart';
+import 'package:flutter_liquid_glass/catalog/destinations/magnifier_page.dart';
+import 'package:flutter_liquid_glass/catalog/home_page.dart';
 import 'package:flutter_liquid_glass/flutter_liquid_glass.dart';
 import 'package:flutter_liquid_glass/main.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -57,5 +60,539 @@ void main() {
     await tester.tap(find.byType(LiquidToggle));
     await tester.pumpAndSettle();
     expect(toggled, isTrue);
+  });
+
+  testWidgets('LiquidToggle 尺寸、拖拽阈值与双开关联动行为正确', (
+    WidgetTester tester,
+  ) async {
+    var selected = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              return Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  LiquidToggle(
+                    key: const Key('toggle_a'),
+                    value: selected,
+                    onChanged: (bool value) => setState(() => selected = value),
+                  ),
+                  const SizedBox(height: 16.0),
+                  LiquidToggle(
+                    key: const Key('toggle_b'),
+                    value: selected,
+                    onChanged: (bool value) => setState(() => selected = value),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    final toggleA = find.byKey(const Key('toggle_a'));
+    expect(tester.getSize(toggleA), const Size(64.0, 28.0));
+
+    // 向右拖拽 6dp（未达 50% 阈值 10dp），松手后应回弹保持 false
+    await tester.drag(toggleA, const Offset(6.0, 0.0));
+    await tester.pumpAndSettle();
+    expect(selected, isFalse);
+
+    // 向右拖拽 14dp（超过 50% 阈值 10dp），松手后应切换为 true 并联动 toggle_b
+    await tester.drag(toggleA, const Offset(14.0, 0.0));
+    await tester.pumpAndSettle();
+    expect(selected, isTrue);
+
+    // 点击 toggle_b 应切换回 false 并联动 toggle_a
+    await tester.tap(find.byKey(const Key('toggle_b')));
+    await tester.pumpAndSettle();
+    expect(selected, isFalse);
+  });
+
+  testWidgets('LiquidSlider 尺寸、滑块拖拽、轨道点击与双滑动条联动正确', (
+    WidgetTester tester,
+  ) async {
+    var value = 50.0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 200.0,
+                      child: LiquidSlider(
+                        key: const Key('slider_a'),
+                        value: value,
+                        min: 0.0,
+                        max: 100.0,
+                        visibilityThreshold: 0.01,
+                        onChanged: (double v) => setState(() => value = v),
+                      ),
+                    ),
+                    const SizedBox(height: 16.0),
+                    SizedBox(
+                      width: 200.0,
+                      child: LiquidSlider(
+                        key: const Key('slider_b'),
+                        value: value,
+                        min: 0.0,
+                        max: 100.0,
+                        visibilityThreshold: 0.01,
+                        onChanged: (double v) => setState(() => value = v),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final sliderA = find.byKey(const Key('slider_a'));
+    final sliderB = find.byKey(const Key('slider_b'));
+    expect(tester.getSize(sliderA), const Size(200.0, 24.0));
+
+    // 静止态应跳过不可见的离屏模糊
+    final glassA = tester.widget<LiquidGlass>(
+      find.descendant(of: sliderA, matching: find.byType(LiquidGlass)),
+    );
+    expect(glassA.effects.blur, GlassBlur.none);
+
+    // 拖拽滑块向右 40dp（200dp 宽度的 20% -> 50 + 20 = 70）
+    await tester.drag(sliderA, const Offset(40.0, 0.0));
+    await tester.pumpAndSettle();
+    expect(value, closeTo(70.0, 0.5));
+
+    // 点击 slider_b 轨道左侧 20dp（10% -> 10.0）
+    final sliderBTopLeft = tester.getTopLeft(sliderB);
+    await tester.tapAt(sliderBTopLeft + const Offset(20.0, 12.0));
+    await tester.pumpAndSettle();
+    expect(value, closeTo(10.0, 0.5));
+  });
+
+  testWidgets('LiquidSlider 在 RTL 布局下轨道点击与滑块拖拽方向正确', (
+    WidgetTester tester,
+  ) async {
+    var value = 50.0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            body: Center(
+              child: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  return SizedBox(
+                    width: 200.0,
+                    child: LiquidSlider(
+                      key: const Key('rtl_slider'),
+                      value: value,
+                      min: 0.0,
+                      max: 100.0,
+                      visibilityThreshold: 0.01,
+                      onChanged: (double v) => setState(() => value = v),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final slider = find.byKey(const Key('rtl_slider'));
+    final topLeft = tester.getTopLeft(slider);
+
+    // RTL 下点击距左 40dp（即距右 160dp，占 80%）应跳转至 80.0
+    await tester.tapAt(topLeft + const Offset(40.0, 12.0));
+    await tester.pumpAndSettle();
+    expect(value, closeTo(80.0, 0.5));
+
+    // RTL 下向左拖拽滑块 20dp（10%）应增加至 90.0
+    final thumb = find.descendant(
+      of: slider,
+      matching: find.byType(LiquidGlass),
+    );
+    await tester.dragFrom(tester.getCenter(thumb), const Offset(-20.0, 0.0));
+    await tester.pumpAndSettle();
+    expect(value, closeTo(90.0, 0.5));
+  });
+
+  testWidgets('LiquidBottomTabs 尺寸、点击切换、指示器拖拽吸附与静止态优化正确', (
+    WidgetTester tester,
+  ) async {
+    var selectedIndex = 0;
+    const items = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                return SizedBox(
+                  width: 308.0,
+                  child: LiquidBottomTabs(
+                    key: const Key('bottom_tabs'),
+                    items: items,
+                    selectedIndex: selectedIndex,
+                    onSelected: (int i) => setState(() => selectedIndex = i),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final tabs = find.byKey(const Key('bottom_tabs'));
+    expect(tester.getSize(tabs), const Size(308.0, 64.0));
+
+    // 静止态下第 2 层内缩底栏与第 3 层指示器的透镜折射均应关闭（跳过不必要的离屏折射 Pass）
+    final glasses = tester
+        .widgetList<LiquidGlass>(
+          find.descendant(of: tabs, matching: find.byType(LiquidGlass)),
+        )
+        .toList();
+    expect(glasses.length, 3);
+    expect(glasses[1].effects.lens.isEnabled, isFalse);
+    expect(glasses[2].effects.lens.isEnabled, isFalse);
+
+    // 点击第 3 个标签页（右端中心：4 + 2.5 * 100 = 254）
+    final topLeft = tester.getTopLeft(tabs);
+    await tester.tapAt(topLeft + const Offset(254.0, 32.0));
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 2);
+
+    // 从第 3 个标签页指示器向左拖拽 100dp 至第 2 个标签页
+    await tester.dragFrom(
+      topLeft + const Offset(254.0, 32.0),
+      const Offset(-100.0, 0.0),
+    );
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 1);
+  });
+
+  testWidgets('LiquidBottomTabs 在 RTL 布局下点击与指示器拖拽方向正确', (
+    WidgetTester tester,
+  ) async {
+    var selectedIndex = 0;
+    const items = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            body: Center(
+              child: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  return SizedBox(
+                    width: 308.0,
+                    child: LiquidBottomTabs(
+                      key: const Key('rtl_bottom_tabs'),
+                      items: items,
+                      selectedIndex: selectedIndex,
+                      onSelected: (int i) => setState(() => selectedIndex = i),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final tabs = find.byKey(const Key('rtl_bottom_tabs'));
+    final topLeft = tester.getTopLeft(tabs);
+
+    // RTL 下 index 0 在最右端（x ≈ 254），向左拖拽 100dp 应切换至 index 1
+    await tester.dragFrom(
+      topLeft + const Offset(254.0, 32.0),
+      const Offset(-100.0, 0.0),
+    );
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 1);
+
+    // RTL 下最左侧（x ≈ 54）为 index 2，点击应切换至 index 2
+    await tester.tapAt(topLeft + const Offset(54.0, 32.0));
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 2);
+  });
+
+  testWidgets('GlassPlaygroundPage 初始参数、折叠面板、拖拽复位与色散开关正确', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(412.0, 915.0);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const LiquidGlassCatalogApp());
+    await tester.pumpAndSettle();
+
+    final entry = find.text('玻璃游乐场 (Glass playground)');
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+
+    final lensBox = find.byKey(const Key('playground_lens_box'));
+    final controlSheet = find.byKey(const Key('playground_control_sheet'));
+    final toggleButton = find.byKey(const Key('playground_toggle_sheet_button'));
+    final resetButton = find.byKey(const Key('playground_reset_button'));
+
+    expect(lensBox, findsOneWidget);
+    expect(controlSheet, findsOneWidget);
+    expect(tester.getSize(lensBox), const Size(256.0, 256.0));
+
+    // 验证初始玻璃透镜参数
+    LiquidGlass readLensGlass() => tester.widget<LiquidGlass>(
+          find.descendant(of: lensBox, matching: find.byType(LiquidGlass)),
+        );
+
+    final initialGlass = readLensGlass();
+    expect(initialGlass.borderRadius, BorderRadius.circular(64.0));
+    expect(initialGlass.effects.blur.radius, 0.0);
+    expect(initialGlass.effects.lens.refractionHeight, closeTo(25.6, 1e-6));
+    expect(initialGlass.effects.lens.refractionAmount, closeTo(51.2, 1e-6));
+    expect(initialGlass.effects.lens.enableDepthEffect, isTrue);
+    expect(initialGlass.effects.lens.enableChromaticAberration, isFalse);
+
+    // 点击色散滑块非零位置，验证开启色散且色散系数恒为 1.0
+    final sliders = find.descendant(
+      of: controlSheet,
+      matching: find.byType(LiquidSlider),
+    );
+    expect(sliders, findsNWidgets(5));
+    final chromaticSlider = sliders.last;
+    await tester.tapAt(tester.getTopLeft(chromaticSlider) + const Offset(60.0, 12.0));
+    await tester.pumpAndSettle();
+    final chromaticGlass = readLensGlass();
+    expect(chromaticGlass.effects.lens.enableChromaticAberration, isTrue);
+    expect(chromaticGlass.effects.lens.chromaticAberrationStrength, 1.0);
+
+    // 折叠面板后再确认隐藏
+    await tester.tap(toggleButton);
+    await tester.pumpAndSettle();
+    expect(controlSheet, findsNothing);
+    expect(find.text('🔼'), findsOneWidget);
+
+    // 拖拽透镜方块向下移动 120dp，确认位置变化且仍可再次拖拽
+    final initialCenter = tester.getCenter(lensBox);
+    await tester.drag(lensBox, const Offset(0.0, 120.0));
+    await tester.pumpAndSettle();
+    final draggedCenter = tester.getCenter(lensBox);
+    expect(draggedCenter.dy, greaterThan(initialCenter.dy + 80.0));
+
+    // 再次拖拽确认移出初始区域后仍能命中手势
+    await tester.drag(lensBox, const Offset(40.0, 40.0));
+    await tester.pumpAndSettle();
+    final secondCenter = tester.getCenter(lensBox);
+    expect(secondCenter.dx, greaterThan(draggedCenter.dx + 20.0));
+    expect(secondCenter.dy, greaterThan(draggedCenter.dy + 20.0));
+
+    // 点击重置按钮后应平滑弹簧复位至初始中心且色散关闭
+    await tester.tap(resetButton);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpAndSettle();
+    final resetCenter = tester.getCenter(lensBox);
+    expect(resetCenter.dx, closeTo(initialCenter.dx, 0.5));
+    expect(resetCenter.dy, closeTo(initialCenter.dy, 0.5));
+    expect(readLensGlass().effects.lens.enableChromaticAberration, isFalse);
+  });
+
+  testWidgets('DialogPage 浅色与深色主题参数、正文溢出与按钮交互正确', (
+    WidgetTester tester,
+  ) async {
+    Future<void> pumpDialog(Brightness brightness) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: brightness, useMaterial3: true),
+          home: const DialogPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    // 浅色主题核验
+    await pumpDialog(Brightness.light);
+    final lightGlass = tester.widget<LiquidGlass>(find.byType(LiquidGlass));
+    expect(lightGlass.borderRadius, BorderRadius.circular(48.0));
+    expect(lightGlass.effects.blur.radius, 16.0);
+    expect(lightGlass.effects.colorControls.brightness, 0.2);
+    expect(lightGlass.effects.colorControls.saturation, 1.5);
+    expect(lightGlass.effects.lens.refractionHeight, 24.0);
+    expect(lightGlass.effects.lens.refractionAmount, 48.0);
+    expect(lightGlass.effects.lens.enableDepthEffect, isTrue);
+    expect(lightGlass.effects.lens.enableChromaticAberration, isFalse);
+    expect(lightGlass.highlight, GlassHighlight.plain);
+    expect(lightGlass.shadow, GlassShadow.standard);
+    expect(
+      lightGlass.surfaceColor,
+      const Color(0xFFFAFAFA).withValues(alpha: 0.6),
+    );
+
+    final bodyText = tester.widget<Text>(
+      find.textContaining('Excepteur sint occaecat cupidatat'),
+    );
+    expect(bodyText.maxLines, 5);
+    expect(bodyText.overflow, TextOverflow.clip);
+
+    // 按钮具备 InkWell 水波纹与 48dp 胶囊高度，点击停留在当前演示页
+    expect(find.byType(InkWell), findsNWidgets(2));
+    final cancelInk = find.ancestor(
+      of: find.text('取消'),
+      matching: find.byType(InkWell),
+    );
+    final confirmInk = find.ancestor(
+      of: find.text('确定'),
+      matching: find.byType(InkWell),
+    );
+    expect(tester.getSize(cancelInk).height, 48.0);
+    expect(tester.getSize(confirmInk).height, 48.0);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('对话框标题'), findsOneWidget);
+
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(find.text('对话框标题'), findsOneWidget);
+
+    // 深色主题核验
+    await pumpDialog(Brightness.dark);
+    final darkGlass = tester.widget<LiquidGlass>(find.byType(LiquidGlass));
+    expect(darkGlass.effects.blur.radius, 8.0);
+    expect(darkGlass.effects.colorControls.brightness, 0.0);
+    expect(darkGlass.effects.colorControls.saturation, 1.5);
+    expect(
+      darkGlass.surfaceColor,
+      const Color(0xFF121212).withValues(alpha: 0.4),
+    );
+    expect(find.text('对话框标题'), findsOneWidget);
+  });
+
+  testWidgets('MagnifierPage 初始隐藏放大镜，长按拖动选区时弹出液态玻璃放大镜并在松手后消失', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(412.0, 915.0);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.light, useMaterial3: true),
+        home: const MagnifierPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final textFinder = find.byKey(const Key('magnifier_selectable_text'));
+    final lensFinder = find.byKey(const Key('magnifier_lens'));
+
+    // 验证完整正文存在且初始未加载放大镜
+    expect(
+      find.textContaining('Excepteur sint occaecat cupidatat non proident'),
+      findsOneWidget,
+    );
+    expect(textFinder, findsOneWidget);
+    expect(lensFinder, findsNothing);
+
+    // 长按文本并拖动以触发系统文本选择放大镜
+    final center = tester.getCenter(textFinder);
+    final gesture = await tester.startGesture(center);
+    await tester.pump(const Duration(milliseconds: 700));
+    await gesture.moveBy(const Offset(40.0, 0.0));
+    await tester.pump();
+
+    expect(lensFinder, findsOneWidget);
+    expect(tester.getSize(lensFinder), const Size(128.0, 96.0));
+
+    final glass = tester.widget<LiquidGlass>(lensFinder);
+    expect(glass.borderRadius, BorderRadius.circular(48.0));
+    expect(glass.backdropTransform.scale, 1.5);
+    expect(glass.effects.blur, GlassBlur.none);
+    expect(glass.effects.colorControls, GlassColorControls.identity);
+    expect(glass.effects.lens.refractionHeight, 8.0);
+    expect(glass.effects.lens.refractionAmount, 24.0);
+    expect(glass.effects.lens.enableDepthEffect, isTrue);
+    expect(glass.effects.lens.enableChromaticAberration, isTrue);
+    expect(glass.highlight, GlassHighlight.standard);
+    expect(glass.shadow, GlassShadow.standard);
+    expect(
+      glass.innerShadow,
+      const GlassInnerShadow(radius: 16.0, offset: Offset(0.0, 16.0)),
+    );
+
+    // 松手后放大镜自动隐藏
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lensFinder, findsNothing);
+  });
+
+  testWidgets('LiquidGlass 在路由转场与滚动容器滑动后保持全局坐标同步', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          pageTransitionsTheme: const PageTransitionsTheme(
+            builders: <TargetPlatform, PageTransitionsBuilder>{
+              TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+            },
+          ),
+        ),
+        home: const CatalogHomePage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 从目录进入按钮页，在转场推进及结束后确认无异常且按钮正常渲染
+    await tester.tap(find.text('按钮 (Buttons)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(
+      ModalRoute.of(tester.element(find.text('全透明液态按钮')))?.allowSnapshotting,
+      isFalse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('全透明液态按钮'), findsOneWidget);
+
+    // 切回目录并进入懒加载滚动容器，滑动后确认所有卡片监听与清理正常
+    Navigator.of(tester.element(find.text('全透明液态按钮'))).pop();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('懒加载滚动容器 (Lazy scroll container)'),
+      200.0,
+    );
+    await tester.tap(find.text('懒加载滚动容器 (Lazy scroll container)'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LiquidGlass), findsWidgets);
+
+    await tester.drag(find.byType(ListView), const Offset(0.0, -300.0));
+    await tester.pumpAndSettle();
+    expect(find.byType(LiquidGlass), findsWidgets);
   });
 }

@@ -1,59 +1,105 @@
-import 'dart:math' as math;
-
+import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
-/// 单通道阻尼弹簧物理状态（质量恒为 `1.0`）。
+/// 单通道精确解析阻尼弹簧（质量恒为 `1.0`）。
+///
+/// 底层使用 Flutter 内置 [SpringSimulation] 求解二阶阻尼振子解析解，
+/// 目标值变更时保留当前位置与瞬时速度无缝接续，消除数值积分漂移。
 final class _SpringChannel {
   _SpringChannel({
     required double initialValue,
-    required this.stiffness,
+    required double stiffness,
     required double dampingRatio,
-    required this.tolerance,
-  })  : value = initialValue,
-        target = initialValue,
-        damping = 2.0 * dampingRatio * math.sqrt(stiffness);
+    required this.visibilityThreshold,
+  })  : _description = SpringDescription.withDampingRatio(
+          mass: 1.0,
+          stiffness: stiffness,
+          ratio: dampingRatio,
+        ),
+        _tolerance = Tolerance(
+          distance: visibilityThreshold,
+          velocity: visibilityThreshold * 10.0,
+        ),
+        _value = initialValue,
+        _target = initialValue;
 
-  final double stiffness;
-  final double damping;
-  final double tolerance;
+  final SpringDescription _description;
+  final Tolerance _tolerance;
 
-  double value;
-  double velocity = 0.0;
-  double target;
+  /// 收敛判定阈值。
+  final double visibilityThreshold;
+
+  SpringSimulation? _simulation;
+  double _elapsed = 0.0;
+  double _value;
+  double _velocity = 0.0;
+  double _target;
+
+  /// 当前弹簧位置。
+  double get value => _value;
+
+  /// 当前弹簧速度。
+  double get velocity => _velocity;
+
+  /// 当前目标位置。
+  double get target => _target;
 
   /// 是否已收敛至静止态。
-  bool get isSettled =>
-      (value - target).abs() <= tolerance && velocity.abs() <= tolerance * 2.0;
+  bool get isSettled => _simulation == null;
 
-  /// 以 4 次半隐式欧拉子步推进弹簧状态，确保高刚度（如 `k = 1000`）下数值绝对稳定。
-  void step(double dtSeconds) {
-    if (isSettled) {
-      value = target;
-      velocity = 0.0;
+  /// 设置新目标值，保留当前位置与速度无缝重启解析模拟。
+  void setTarget(double nextTarget) {
+    if (_target == nextTarget && _simulation != null) {
       return;
     }
-
-    const subSteps = 4;
-    final h = dtSeconds / subSteps;
-    for (var i = 0; i < subSteps; i++) {
-      final acceleration = -stiffness * (value - target) - damping * velocity;
-      velocity += acceleration * h;
-      value += velocity * h;
+    _target = nextTarget;
+    if ((_value - _target).abs() <= _tolerance.distance &&
+        _velocity.abs() <= _tolerance.velocity) {
+      _value = _target;
+      _velocity = 0.0;
+      _simulation = null;
+      _elapsed = 0.0;
+      return;
     }
+    _elapsed = 0.0;
+    _simulation = SpringSimulation(
+      _description,
+      _value,
+      _target,
+      _velocity,
+      tolerance: _tolerance,
+    );
+  }
 
-    if (isSettled) {
-      value = target;
-      velocity = 0.0;
+  /// 按时间增量 [dtSeconds] 推进一步。
+  void step(double dtSeconds) {
+    final sim = _simulation;
+    if (sim == null) {
+      return;
+    }
+    _elapsed += dtSeconds;
+    if (sim.isDone(_elapsed)) {
+      _value = _target;
+      _velocity = 0.0;
+      _simulation = null;
+      _elapsed = 0.0;
+    } else {
+      _value = sim.x(_elapsed);
+      _velocity = sim.dx(_elapsed);
     }
   }
 }
 
 /// 五通道物理弹簧阻尼拖拽动效控制器。
 ///
-/// 通过单一 [Ticker] 推进独立的数值、速度、按压进度与各向异性缩放弹簧
-/// （`scaleX` 阻尼比 `0.6`，`scaleY` 阻尼比 `0.7`），高频拖拽更新目标值时
-/// 不重置时钟，确保 60/120fps 丝滑跟手与果冻回弹手感。
+/// 通过单一 [Ticker] 驱动独立的数值、速度、按压进度与各向异性缩放弹簧：
+/// - `value`: 阻尼比 `1.0`，刚度 `1000.0`
+/// - `velocity`: 阻尼比 `0.5`，刚度 `300.0`
+/// - `pressProgress`: 阻尼比 `1.0`，刚度 `1000.0`
+/// - `scaleX`: 阻尼比 `0.6`，刚度 `250.0`
+/// - `scaleY`: 阻尼比 `0.7`，刚度 `250.0`
 final class DampedDragAnimation extends ChangeNotifier {
   /// 创建阻尼拖拽控制器。
   DampedDragAnimation({
@@ -61,6 +107,7 @@ final class DampedDragAnimation extends ChangeNotifier {
     required double initialValue,
     required this.minValue,
     required this.maxValue,
+    this.visibilityThreshold = 0.001,
     this.initialScale = 1.0,
     this.pressedScale = 1.5,
   })  : assert(maxValue > minValue),
@@ -68,31 +115,31 @@ final class DampedDragAnimation extends ChangeNotifier {
           initialValue: initialValue.clamp(minValue, maxValue),
           stiffness: 1000.0,
           dampingRatio: 1.0,
-          tolerance: (maxValue - minValue) * 0.0005,
+          visibilityThreshold: visibilityThreshold,
         ),
         _velocitySpring = _SpringChannel(
           initialValue: 0.0,
           stiffness: 300.0,
           dampingRatio: 0.5,
-          tolerance: 0.005,
+          visibilityThreshold: visibilityThreshold * 10.0,
         ),
         _pressSpring = _SpringChannel(
           initialValue: 0.0,
           stiffness: 1000.0,
           dampingRatio: 1.0,
-          tolerance: 0.001,
+          visibilityThreshold: 0.001,
         ),
         _scaleXSpring = _SpringChannel(
           initialValue: initialScale,
           stiffness: 250.0,
           dampingRatio: 0.6,
-          tolerance: 0.001,
+          visibilityThreshold: 0.001,
         ),
         _scaleYSpring = _SpringChannel(
           initialValue: initialScale,
           stiffness: 250.0,
           dampingRatio: 0.7,
-          tolerance: 0.001,
+          visibilityThreshold: 0.001,
         ) {
     _ticker = vsync.createTicker(_onTick);
   }
@@ -102,6 +149,9 @@ final class DampedDragAnimation extends ChangeNotifier {
 
   /// 数值上界。
   final double maxValue;
+
+  /// 数值弹簧收敛阈值（默认 `0.001`）。
+  final double visibilityThreshold;
 
   /// 静止时的基础缩放比。
   final double initialScale;
@@ -115,8 +165,13 @@ final class DampedDragAnimation extends ChangeNotifier {
   final _SpringChannel _scaleXSpring;
   final _SpringChannel _scaleYSpring;
 
+  VelocityTracker _velocityTracker =
+      VelocityTracker.withKind(PointerDeviceKind.touch);
+
   late final Ticker _ticker;
   Duration? _lastElapsed;
+  Duration _totalClock = Duration.zero;
+  bool _trackVelocityOnValueChange = false;
   bool _pendingRelease = false;
   bool _disposed = false;
 
@@ -139,7 +194,7 @@ final class DampedDragAnimation extends ChangeNotifier {
   /// 当前垂直缩放比。
   double get scaleY => _scaleYSpring.value;
 
-  /// 当前平滑归一化速度（用于驱动液态拉伸变形）。
+  /// 当前平滑归一化速度（单位：`range / s`，用于驱动液态拉伸变形）。
   double get velocity => _velocitySpring.value;
 
   void _ensureTickerRunning() {
@@ -157,29 +212,43 @@ final class DampedDragAnimation extends ChangeNotifier {
     _lastElapsed = elapsed;
     final dt = prev == null
         ? (1.0 / 60.0)
-        : ((elapsed - prev).inMicroseconds / 1000000.0).clamp(0.001, 0.033);
+        : ((elapsed - prev).inMicroseconds / 1000000.0).clamp(0.001, 0.05);
+    _totalClock += Duration(microseconds: (dt * 1000000.0).round());
 
-    final prevValue = _valueSpring.value;
+    final wasValueSettled = _valueSpring.isSettled;
     _valueSpring.step(dt);
 
-    // 计算归一化瞬时速度并作为速度弹簧目标，静止时自动归零
+    // 仅在交互拖拽更新期间通过多项式速度追踪器更新速度弹簧目标
     final range = maxValue - minValue;
-    final instantNormVelocity =
-        ((_valueSpring.value - prevValue) / dt) / range;
-    _velocitySpring.target = instantNormVelocity.clamp(-25.0, 25.0);
-    _velocitySpring.step(dt);
-
-    if (_pendingRelease) {
-      final threshold = range * 0.025;
-      if ((_valueSpring.value - _valueSpring.target).abs() <= threshold) {
-        _pendingRelease = false;
-        _triggerReleaseTargets();
+    if (_trackVelocityOnValueChange && !wasValueSettled) {
+      _velocityTracker.addPosition(
+        _totalClock,
+        Offset(_valueSpring.value, 0.0),
+      );
+      if (_valueSpring.isSettled) {
+        _velocitySpring.setTarget(0.0);
+        _trackVelocityOnValueChange = false;
+      } else {
+        final trackedVelocity =
+            _velocityTracker.getVelocity().pixelsPerSecond.dx / range;
+        _velocitySpring.setTarget(trackedVelocity);
       }
+    } else if (_valueSpring.isSettled && _velocitySpring.target != 0.0) {
+      _velocitySpring.setTarget(0.0);
     }
+    _velocitySpring.step(dt);
 
     _pressSpring.step(dt);
     _scaleXSpring.step(dt);
     _scaleYSpring.step(dt);
+
+    if (_pendingRelease) {
+      final threshold = range * 0.025;
+      if ((_valueSpring.value - _valueSpring.target).abs() < threshold) {
+        _pendingRelease = false;
+        _triggerReleaseTargets();
+      }
+    }
 
     notifyListeners();
 
@@ -196,46 +265,46 @@ final class DampedDragAnimation extends ChangeNotifier {
   }
 
   void _triggerReleaseTargets() {
-    _pressSpring.target = 0.0;
-    _scaleXSpring.target = initialScale;
-    _scaleYSpring.target = initialScale;
+    _pressSpring.setTarget(0.0);
+    _scaleXSpring.setTarget(initialScale);
+    _scaleYSpring.setTarget(initialScale);
   }
 
-  /// 进入按压态：立即驱动按压进度与各向异性缩放弹簧放大。
+  /// 进入按压态：重置速度追踪器并立即驱动按压进度与各向异性缩放弹簧放大。
   void press() {
     if (_disposed) return;
+    _velocityTracker = VelocityTracker.withKind(PointerDeviceKind.touch);
     _pendingRelease = false;
-    _pressSpring.target = 1.0;
-    _scaleXSpring.target = pressedScale;
-    _scaleYSpring.target = pressedScale;
+    _pressSpring.setTarget(1.0);
+    _scaleXSpring.setTarget(pressedScale);
+    _scaleYSpring.setTarget(pressedScale);
     _ensureTickerRunning();
   }
 
-  /// 退出按压态：若数值仍在追随目标则等待接近目标阈值后再回弹缩放。
+  /// 退出按压态：等待至少一帧并在数值到达目标附近（`2.5%` 区间）后回弹缩放。
   void release() {
     if (_disposed) return;
-    final threshold = (maxValue - minValue) * 0.025;
-    if ((_valueSpring.value - _valueSpring.target).abs() > threshold) {
-      _pendingRelease = true;
-    } else {
-      _pendingRelease = false;
-      _triggerReleaseTargets();
-    }
+    _pendingRelease = true;
     _ensureTickerRunning();
   }
 
-  /// 在拖拽或外部联动过程中更新目标值，不重置弹簧时钟。
+  /// 在拖拽过程中更新目标值，启用速度追踪且不中断弹簧连续性。
   void updateValue(double nextValue) {
     if (_disposed) return;
-    _valueSpring.target = nextValue.clamp(minValue, maxValue);
+    _trackVelocityOnValueChange = true;
+    _valueSpring.setTarget(nextValue.clamp(minValue, maxValue));
     _ensureTickerRunning();
   }
 
-  /// 以完整“按压放大 → 飞向目标 → 落地回弹”序列切换至目标值。
+  /// 以完整“按压放大 → 飞向目标 → 落地回弹”序列切换至外部目标值。
   void animateToValue(double nextValue) {
     if (_disposed) return;
     press();
-    _valueSpring.target = nextValue.clamp(minValue, maxValue);
+    _trackVelocityOnValueChange = false;
+    _valueSpring.setTarget(nextValue.clamp(minValue, maxValue));
+    if (_velocitySpring.value != 0.0 || _velocitySpring.target != 0.0) {
+      _velocitySpring.setTarget(0.0);
+    }
     release();
   }
 

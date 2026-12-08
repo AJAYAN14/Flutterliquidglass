@@ -1,9 +1,84 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 
 import '../geometry/rounded_rect_geometry.dart';
 import '../shaders/lens_shader.dart';
+
+/// 背景采样变换配置，用于在滤镜链之前对采样背景执行缩放与焦点偏移。
+@immutable
+final class GlassBackdropTransform {
+  /// 创建背景采样变换配置。
+  ///
+  /// [scale] 为背景放大倍率（必须大于 `0.0`，默认 `1.0`），
+  /// [focalPointOffset] 为采样焦点相对容器中心的偏移量（逻辑像素 `dp`，默认 [ui.Offset.zero]）。
+  /// 例如传入 `Offset(0.0, 80.0)` 时，容器中心将采样其正下方 `80.0dp` 处的内容并按 [scale] 倍放大。
+  const GlassBackdropTransform({
+    this.scale = 1.0,
+    this.focalPointOffset = ui.Offset.zero,
+  }) : assert(scale > 0.0, 'scale 必须大于 0.0');
+
+  /// 无变换常量。
+  static const GlassBackdropTransform identity = GlassBackdropTransform();
+
+  /// 背景放大倍率。
+  final double scale;
+
+  /// 采样焦点相对容器中心的偏移量（逻辑像素 `dp`）。
+  final ui.Offset focalPointOffset;
+
+  /// 是否存在有效的缩放或偏移变换。
+  bool get isEnabled => scale != 1.0 || focalPointOffset != ui.Offset.zero;
+
+  /// 构建在局部图层坐标系下以 [center] 为中心、对准 `center + focalPointOffset` 的 4×4 变换矩阵。
+  Matrix4 toMatrix(ui.Offset center) {
+    return Matrix4.identity()
+      ..translateByDouble(
+        scale * (-focalPointOffset.dx - center.dx) + center.dx,
+        scale * (-focalPointOffset.dy - center.dy) + center.dy,
+        0.0,
+        1.0,
+      )
+      ..scaleByDouble(scale, scale, scale, 1.0);
+  }
+
+  /// 生成对应的矩阵 [ui.ImageFilter]，无变换时返回 `null`。
+  ui.ImageFilter? toImageFilter(
+    ui.Offset center, {
+    ui.FilterQuality filterQuality = ui.FilterQuality.high,
+  }) {
+    if (!isEnabled) {
+      return null;
+    }
+    return ui.ImageFilter.matrix(
+      toMatrix(center).storage,
+      filterQuality: filterQuality,
+    );
+  }
+
+  /// 复制并覆盖指定字段。
+  GlassBackdropTransform copyWith({
+    double? scale,
+    ui.Offset? focalPointOffset,
+  }) {
+    return GlassBackdropTransform(
+      scale: scale ?? this.scale,
+      focalPointOffset: focalPointOffset ?? this.focalPointOffset,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is GlassBackdropTransform &&
+            scale == other.scale &&
+            focalPointOffset == other.focalPointOffset;
+  }
+
+  @override
+  int get hashCode => Object.hash(scale, focalPointOffset);
+}
 
 /// 背景高斯模糊效果配置。
 @immutable
@@ -322,6 +397,7 @@ final class GlassEffects {
     ui.Offset origin = ui.Offset.zero,
     ui.Size screenSize = ui.Size.zero,
     double scaleRatio = 1.0,
+    double rotation = 0.0,
   }) {
     if (!lens.isEnabled) {
       return null;
@@ -336,6 +412,7 @@ final class GlassEffects {
         refractionHeight: lens.refractionHeight * safeScale,
         refractionAmount: lens.refractionAmount * safeScale,
         devicePixelRatio: devicePixelRatio,
+        rotation: rotation,
         enableDepthEffect: lens.enableDepthEffect,
         enableChromaticAberration: lens.enableChromaticAberration,
         chromaticAberrationStrength: lens.chromaticAberrationStrength,
@@ -353,6 +430,7 @@ final class GlassEffects {
     ui.Offset origin = ui.Offset.zero,
     ui.Size screenSize = ui.Size.zero,
     double scaleRatio = 1.0,
+    double rotation = 0.0,
   }) {
     ui.ImageFilter? current = buildPreLensImageFilter();
     final lensFilter = buildLensImageFilter(
@@ -362,6 +440,7 @@ final class GlassEffects {
       cornerRadii: cornerRadii,
       devicePixelRatio: devicePixelRatio,
       scaleRatio: scaleRatio,
+      rotation: rotation,
     );
     if (lensFilter != null) {
       current = current == null

@@ -8,7 +8,7 @@ description: Flutter Liquid Glass 项目范围、目标平台、渲染管线与�
 ## 1. 范围与目标平台
 
 - **参考目录只读**：`参考项目/` 目录仅供查阅，严禁修改、删除或格式化其中任何文件。
-- **目标平台**：面向 **iOS / Android（Impeller 渲染引擎）**；Flutter SDK 基线为 `>= 3.27`（本机环境 `3.44.3` / Dart `3.12.2`）。
+- **目标平台**：仅面向 **Android（Impeller 渲染引擎：Vulkan / OpenGL ES）**；Flutter SDK 基线为 `>= 3.27`（本机环境 `3.44.3` / Dart `3.12.2`）。
 - **原生惯用设计**：采用 Flutter 原生体系（`Widget`、`RenderProxyBox`、`BackdropFilter`、`ImageFilter`、`CustomPainter`、`SpringSimulation`）构建液态玻璃能力，核心库与演示页面清晰解耦。
 
 ## 2. 渲染管线与背景采样
@@ -40,4 +40,4 @@ description: Flutter Liquid Glass 项目范围、目标平台、渲染管线与�
 
 - 每次实质性改动后必须运行 `flutter analyze`，确保零 error 与零 warning。
 - 为着色器参数封装、几何/SDF 计算与核心组件编写单元测试和 Widget 测试，运行 `flutter test` 确保全部通过。
-- 涉及视觉效果变更时，在 iOS / Android 真机或模拟器（确认 Impeller 开启）上核验折射边缘、色散、高光角度与滚动帧率。
+- 涉及视觉效果变更时，在 Android 真机或模拟器（确认 Impeller 开启）上核验折射边缘、色散、高光角度与滚动帧率。

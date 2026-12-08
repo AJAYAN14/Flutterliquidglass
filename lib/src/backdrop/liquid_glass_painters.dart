@@ -213,7 +213,7 @@ final class GlassOverlayPainter extends CustomPainter {
     if (activeHighlight.blurRadius > 0.0) {
       strokePaint.maskFilter = MaskFilter.blur(
         BlurStyle.normal,
-        activeHighlight.blurRadius,
+        activeHighlight.blurRadius * 0.5,
       );
     }
 
@@ -291,11 +291,9 @@ final class GlassOverlayPainter extends CustomPainter {
       return;
     }
 
-    final effectiveAlpha =
-        (activeShadow.color.a * activeShadow.alpha).clamp(0.0, 1.0);
     final layerPaint = Paint()
       ..blendMode = activeShadow.blendMode
-      ..color = Color.fromRGBO(255, 255, 255, activeShadow.alpha);
+      ..color = Color.fromRGBO(255, 255, 255, activeShadow.alpha.clamp(0.0, 1.0));
 
     if (activeShadow.radius > 0.0) {
       layerPaint.imageFilter = ui.ImageFilter.blur(
@@ -310,7 +308,7 @@ final class GlassOverlayPainter extends CustomPainter {
     canvas.saveLayer(rect.inflate(activeShadow.radius + 4.0), layerPaint);
     canvas.drawRRect(
       rrect,
-      Paint()..color = activeShadow.color.withValues(alpha: effectiveAlpha),
+      Paint()..color = activeShadow.color,
     );
     canvas.translate(activeShadow.offset.dx, activeShadow.offset.dy);
     canvas.drawRRect(rrect, Paint()..blendMode = BlendMode.clear);

@@ -12,11 +12,12 @@ final class GlassShadow {
   /// [color] 为阴影基础色（默认 10% 黑色），[alpha] 为整体不透明度（`0.0..1.0`）。
   const GlassShadow({
     this.radius = 24.0,
-    this.offset = const ui.Offset(0.0, 4.0),
+    ui.Offset? offset,
     this.color = const ui.Color(0x1A000000),
     this.alpha = 1.0,
     this.blendMode = ui.BlendMode.srcOver,
-  });
+    // ignore: prefer_initializing_formals
+  }) : _offset = offset;
 
   /// 默认外部阴影预设。
   static const GlassShadow standard = GlassShadow();
@@ -24,8 +25,10 @@ final class GlassShadow {
   /// 阴影模糊半径（逻辑像素 `dp`）。
   final double radius;
 
-  /// 阴影偏移量（逻辑像素 `dp`）。
-  final ui.Offset offset;
+  final ui.Offset? _offset;
+
+  /// 阴影偏移量（逻辑像素 `dp`），未显式指定时默认为 `(0.0, radius / 6.0)`。
+  ui.Offset get offset => _offset ?? ui.Offset(0.0, radius / 6.0);
 
   /// 阴影基础颜色。
   final ui.Color color;
@@ -78,11 +81,12 @@ final class GlassInnerShadow {
   /// [color] 为内阴影基础色（默认 15% 黑色），[alpha] 为整体不透明度（`0.0..1.0`）。
   const GlassInnerShadow({
     this.radius = 24.0,
-    this.offset = const ui.Offset(0.0, 24.0),
+    ui.Offset? offset,
     this.color = const ui.Color(0x26000000),
     this.alpha = 1.0,
     this.blendMode = ui.BlendMode.srcOver,
-  });
+    // ignore: prefer_initializing_formals
+  }) : _offset = offset;
 
   /// 默认内部阴影预设。
   static const GlassInnerShadow standard = GlassInnerShadow();
@@ -90,8 +94,10 @@ final class GlassInnerShadow {
   /// 内阴影模糊半径（逻辑像素 `dp`）。
   final double radius;
 
-  /// 内阴影偏移量（逻辑像素 `dp`）。
-  final ui.Offset offset;
+  final ui.Offset? _offset;
+
+  /// 内阴影偏移量（逻辑像素 `dp`），未显式指定时默认为 `(0.0, radius)`。
+  ui.Offset get offset => _offset ?? ui.Offset(0.0, radius);
 
   /// 内阴影基础颜色。
   final ui.Color color;

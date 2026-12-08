@@ -31,6 +31,7 @@ class _SliderPageState extends State<SliderPage> {
               value: _value,
               min: 0.0,
               max: 100.0,
+              visibilityThreshold: 0.01,
               onChanged: (double v) => setState(() => _value = v),
             ),
           ),
@@ -42,15 +43,16 @@ class _SliderPageState extends State<SliderPage> {
               child: ColoredBox(
                 color: backgroundColor,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 32.0,
-                    vertical: 24.0,
-                  ),
-                  child: LiquidSlider(
-                    value: _value,
-                    min: 0.0,
-                    max: 100.0,
-                    onChanged: (double v) => setState(() => _value = v),
+                  padding: const EdgeInsets.all(24.0),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32.0),
+                    child: LiquidSlider(
+                      value: _value,
+                      min: 0.0,
+                      max: 100.0,
+                      visibilityThreshold: 0.01,
+                      onChanged: (double v) => setState(() => _value = v),
+                    ),
                   ),
                 ),
               ),

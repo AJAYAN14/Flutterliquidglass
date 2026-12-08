@@ -23,6 +23,7 @@ final class LensShaderParams {
     required this.devicePixelRatio,
     this.origin = ui.Offset.zero,
     this.screenSize = ui.Size.zero,
+    this.rotation = 0.0,
     this.enableDepthEffect = false,
     this.enableChromaticAberration = false,
     this.chromaticAberrationStrength = 1.0,
@@ -36,6 +37,9 @@ final class LensShaderParams {
 
   /// 屏幕逻辑像素尺寸（dp）。
   final ui.Size screenSize;
+
+  /// 组件在屏幕坐标系中的旋转角度（弧度，顺时针为正）。
+  final double rotation;
 
   /// 四角逻辑像素圆角半径（dp）。
   final CornerRadii cornerRadii;
@@ -78,9 +82,10 @@ final class LensShaderParams {
       enableDepthEffect ? 1.0 : 0.0, // [12] uDepthEffect
       screenSize.width * dpr, // [13] uScreenSize.x
       screenSize.height * dpr, // [14] uScreenSize.y
+      rotation, // [15] uRotation
     ];
     if (enableChromaticAberration) {
-      values.add(chromaticAberrationStrength); // [15] uChromaticAberration
+      values.add(chromaticAberrationStrength); // [16] uChromaticAberration
     }
     return values;
   }

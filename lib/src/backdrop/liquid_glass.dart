@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import '../geometry/rounded_rect_geometry.dart';
@@ -31,6 +32,7 @@ class LiquidGlass extends StatefulWidget {
     super.key,
     this.borderRadius = const BorderRadius.all(Radius.circular(24.0)),
     this.effects = GlassEffects.standard,
+    this.backdropTransform = GlassBackdropTransform.identity,
     this.highlight = GlassHighlight.standard,
     this.shadow = GlassShadow.standard,
     this.innerShadow,
@@ -48,6 +50,9 @@ class LiquidGlass extends StatefulWidget {
 
   /// 背景效果链配置。
   final GlassEffects effects;
+
+  /// 背景采样变换配置（放大倍率与焦点偏移），默认无变换。
+  final GlassBackdropTransform backdropTransform;
 
   /// 边缘高光配置，传 `null` 关闭高光。
   final GlassHighlight? highlight;
@@ -85,6 +90,9 @@ class LiquidGlass extends StatefulWidget {
 
 class _LiquidGlassState extends State<LiquidGlass> {
   int _shaderRevision = 0;
+  final List<Animation<double>> _routeAnimations = <Animation<double>>[];
+  final List<ScrollPosition> _scrollPositions = <ScrollPosition>[];
+  bool _postFrameCheckScheduled = false;
 
   @override
   void initState() {
@@ -98,6 +106,100 @@ class _LiquidGlassState extends State<LiquidGlass> {
         }
       });
     }
+    _schedulePostFrameTransformCheck();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _rebindTransformListeners();
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidGlass oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.effects.lens.isEnabled && widget.effects.lens.isEnabled) {
+      _schedulePostFrameTransformCheck();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detachTransformListeners();
+    super.dispose();
+  }
+
+  void _rebindTransformListeners() {
+    _detachTransformListeners();
+
+    final route = ModalRoute.of(context);
+    if (route != null) {
+      _attachAnimation(route.animation);
+      _attachAnimation(route.secondaryAnimation);
+    }
+
+    context.visitAncestorElements((Element element) {
+      if (element is StatefulElement && element.state is ScrollableState) {
+        final position = (element.state as ScrollableState).position;
+        position.addListener(_onTransformDriverChanged);
+        _scrollPositions.add(position);
+      }
+      return true;
+    });
+  }
+
+  void _attachAnimation(Animation<double>? animation) {
+    if (animation == null) return;
+    animation.addListener(_onTransformDriverChanged);
+    animation.addStatusListener(_onRouteAnimationStatusChanged);
+    _routeAnimations.add(animation);
+  }
+
+  void _detachTransformListeners() {
+    for (final animation in _routeAnimations) {
+      animation.removeListener(_onTransformDriverChanged);
+      animation.removeStatusListener(_onRouteAnimationStatusChanged);
+    }
+    _routeAnimations.clear();
+
+    for (final position in _scrollPositions) {
+      position.removeListener(_onTransformDriverChanged);
+    }
+    _scrollPositions.clear();
+  }
+
+  void _onTransformDriverChanged() {
+    if (!mounted || !widget.effects.lens.isEnabled) return;
+    final renderObject = context.findRenderObject();
+    if (renderObject is _RenderLiquidGlass) {
+      renderObject.markNeedsPaint();
+    }
+    _schedulePostFrameTransformCheck();
+  }
+
+  void _onRouteAnimationStatusChanged(AnimationStatus status) {
+    if (!mounted || !widget.effects.lens.isEnabled) return;
+    if (status == AnimationStatus.completed ||
+        status == AnimationStatus.dismissed) {
+      final renderObject = context.findRenderObject();
+      if (renderObject is _RenderLiquidGlass) {
+        renderObject.markNeedsPaint();
+      }
+      _schedulePostFrameTransformCheck();
+    }
+  }
+
+  void _schedulePostFrameTransformCheck() {
+    if (_postFrameCheckScheduled) return;
+    _postFrameCheckScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _postFrameCheckScheduled = false;
+      if (!mounted || !widget.effects.lens.isEnabled) return;
+      final renderObject = context.findRenderObject();
+      if (renderObject is _RenderLiquidGlass) {
+        renderObject.syncGlobalTransformIfChanged();
+      }
+    });
   }
 
   @override
@@ -112,6 +214,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
       devicePixelRatio: devicePixelRatio,
       screenSize: screenSize,
       effects: widget.effects,
+      backdropTransform: widget.backdropTransform,
       highlight: widget.highlight,
       shadow: widget.shadow,
       innerShadow: widget.innerShadow,
@@ -134,6 +237,7 @@ class _LiquidGlassRenderObjectWidget extends SingleChildRenderObjectWidget {
     required this.devicePixelRatio,
     required this.screenSize,
     required this.effects,
+    required this.backdropTransform,
     required this.highlight,
     required this.shadow,
     required this.innerShadow,
@@ -152,6 +256,7 @@ class _LiquidGlassRenderObjectWidget extends SingleChildRenderObjectWidget {
   final double devicePixelRatio;
   final Size screenSize;
   final GlassEffects effects;
+  final GlassBackdropTransform backdropTransform;
   final GlassHighlight? highlight;
   final GlassShadow? shadow;
   final GlassInnerShadow? innerShadow;
@@ -171,6 +276,7 @@ class _LiquidGlassRenderObjectWidget extends SingleChildRenderObjectWidget {
       devicePixelRatio: devicePixelRatio,
       screenSize: screenSize,
       effects: effects,
+      backdropTransform: backdropTransform,
       highlight: highlight,
       shadow: shadow,
       innerShadow: innerShadow,
@@ -195,6 +301,7 @@ class _LiquidGlassRenderObjectWidget extends SingleChildRenderObjectWidget {
       ..devicePixelRatio = devicePixelRatio
       ..screenSize = screenSize
       ..effects = effects
+      ..backdropTransform = backdropTransform
       ..highlight = highlight
       ..shadow = shadow
       ..innerShadow = innerShadow
@@ -215,6 +322,7 @@ class _RenderLiquidGlass extends RenderProxyBox {
     required this._devicePixelRatio,
     required this._screenSize,
     required this._effects,
+    required this._backdropTransform,
     required this._highlight,
     required this._shadow,
     required this._innerShadow,
@@ -259,6 +367,13 @@ class _RenderLiquidGlass extends RenderProxyBox {
   set effects(GlassEffects value) {
     if (_effects == value) return;
     _effects = value;
+    markNeedsPaint();
+  }
+
+  GlassBackdropTransform _backdropTransform;
+  set backdropTransform(GlassBackdropTransform value) {
+    if (_backdropTransform == value) return;
+    _backdropTransform = value;
     markNeedsPaint();
   }
 
@@ -339,41 +454,27 @@ class _RenderLiquidGlass extends RenderProxyBox {
   final LayerHandle<BackdropFilterLayer> _lensBackdropLayerHandle =
       LayerHandle<BackdropFilterLayer>();
 
+  bool _hasPaintedMetrics = false;
+  Offset _paintedGlobalOrigin = Offset.zero;
+  Size _paintedScaledSize = Size.zero;
+  double _paintedRotation = 0.0;
+
   @override
   bool get alwaysNeedsCompositing => true;
 
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    if (size.isEmpty) {
-      return;
-    }
-
-    // 第 1 层 & 第 2 层：底层自定义绘制与外阴影
-    final behindPainter = GlassBehindPainter(
-      borderRadius: _borderRadius,
-      textDirection: _textDirection,
-      shadow: _shadow,
-      onDrawBehind: _onDrawBehind,
-    );
-    context.canvas.save();
-    context.canvas.translate(offset.dx, offset.dy);
-    behindPainter.paint(context.canvas, size);
-    context.canvas.restore();
-
-    final radii = CornerRadii.fromBorderRadius(
-      _borderRadius,
-      size,
-      textDirection: _textDirection,
-    );
-    final bounds = offset & size;
-    final clipRRect = radii.toRRect(bounds);
-
-    // 从全局变换矩阵列向量提取真实缩放比（不受旋转影响）
+  ({
+    Offset globalOrigin,
+    Size scaledSize,
+    double effectiveScale,
+    double rotation,
+  }) _computeGlobalMetrics() {
+    // 从全局变换矩阵列向量提取真实缩放比与旋转角
     final transform = getTransformTo(null);
     final storage = transform.storage;
     final scaleX = math.sqrt(storage[0] * storage[0] + storage[1] * storage[1]);
     final scaleY = math.sqrt(storage[4] * storage[4] + storage[5] * storage[5]);
     final effectiveScale = math.min(scaleX, scaleY);
+    final rotation = math.atan2(storage[1], storage[0]);
     final scaledSize = Size(size.width * scaleX, size.height * scaleY);
     final globalCenter = MatrixUtils.transformPoint(
       transform,
@@ -383,8 +484,92 @@ class _RenderLiquidGlass extends RenderProxyBox {
       globalCenter.dx - scaledSize.width * 0.5,
       globalCenter.dy - scaledSize.height * 0.5,
     );
+    return (
+      globalOrigin: globalOrigin,
+      scaledSize: scaledSize,
+      effectiveScale: effectiveScale,
+      rotation: rotation,
+    );
+  }
 
-    final ui.ImageFilter? preLensFilter = _effects.buildPreLensImageFilter();
+  /// 在路由转场结束或滚动静止后校对一次全局位置、尺寸与旋转角，如有偏移则触发重绘。
+  void syncGlobalTransformIfChanged() {
+    if (!attached || size.isEmpty || !_effects.lens.isEnabled) {
+      return;
+    }
+    if (!_hasPaintedMetrics) {
+      markNeedsPaint();
+      return;
+    }
+    final metrics = _computeGlobalMetrics();
+    final originDelta = (metrics.globalOrigin - _paintedGlobalOrigin);
+    final sizeDeltaW = (metrics.scaledSize.width - _paintedScaledSize.width).abs();
+    final sizeDeltaH =
+        (metrics.scaledSize.height - _paintedScaledSize.height).abs();
+    final rotationDelta = (metrics.rotation - _paintedRotation).abs();
+    if (originDelta.dx.abs() > 0.05 ||
+        originDelta.dy.abs() > 0.05 ||
+        sizeDeltaW > 0.05 ||
+        sizeDeltaH > 0.05 ||
+        rotationDelta > 1e-4) {
+      markNeedsPaint();
+    }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (size.isEmpty) {
+      return;
+    }
+
+    final hasBackdropTransform = _backdropTransform.isEnabled;
+
+    // 第 1 层 & 第 2 层：底层自定义绘制与外阴影
+    // 当启用背景缩放/焦点偏移时，外阴影延后至裁切层之后绘制（仅作用于容器外部），
+    // 防止放大镜采样偏移区域时将自身外阴影一并放大。
+    if (!hasBackdropTransform || _onDrawBehind != null) {
+      final behindPainter = GlassBehindPainter(
+        borderRadius: _borderRadius,
+        textDirection: _textDirection,
+        shadow: hasBackdropTransform ? null : _shadow,
+        onDrawBehind: _onDrawBehind,
+      );
+      context.canvas.save();
+      context.canvas.translate(offset.dx, offset.dy);
+      behindPainter.paint(context.canvas, size);
+      context.canvas.restore();
+    }
+
+    final radii = CornerRadii.fromBorderRadius(
+      _borderRadius,
+      size,
+      textDirection: _textDirection,
+    );
+    final bounds = offset & size;
+    final clipRRect = radii.toRRect(bounds);
+
+    final metrics = _computeGlobalMetrics();
+    final effectiveScale = metrics.effectiveScale;
+    final rotation = metrics.rotation;
+    final scaledSize = metrics.scaledSize;
+    final globalOrigin = metrics.globalOrigin;
+    _hasPaintedMetrics = true;
+    _paintedGlobalOrigin = globalOrigin;
+    _paintedScaledSize = scaledSize;
+    _paintedRotation = rotation;
+
+    final thisCenter = Alignment.center.alongSize(size) + offset;
+    ui.ImageFilter? preLensFilter = _backdropTransform.toImageFilter(thisCenter);
+    final ui.ImageFilter? effectsPreLensFilter =
+        _effects.buildPreLensImageFilter();
+    if (effectsPreLensFilter != null) {
+      preLensFilter = preLensFilter == null
+          ? effectsPreLensFilter
+          : ui.ImageFilter.compose(
+              outer: effectsPreLensFilter,
+              inner: preLensFilter,
+            );
+    }
     final ui.ImageFilter? lensFilter = _effects.buildLensImageFilter(
       origin: globalOrigin,
       screenSize: _screenSize,
@@ -392,6 +577,7 @@ class _RenderLiquidGlass extends RenderProxyBox {
       cornerRadii: radii.scale(effectiveScale),
       devicePixelRatio: _devicePixelRatio,
       scaleRatio: effectiveScale,
+      rotation: rotation,
     );
 
     void paintForeground(PaintingContext innerContext, Offset innerOffset) {
@@ -424,30 +610,9 @@ class _RenderLiquidGlass extends RenderProxyBox {
       }
     }
 
-    void paintLensOrForeground(
-      PaintingContext layerContext,
-      Offset layerOffset, {
-      required bool useBackdropKey,
-    }) {
-      if (lensFilter != null) {
-        final lensLayer = (_lensBackdropLayerHandle.layer ??
-            BackdropFilterLayer())
-          ..filter = lensFilter
-          ..blendMode = BlendMode.srcOver
-          ..backdropKey = useBackdropKey ? _backdropKey : null;
-        _lensBackdropLayerHandle.layer = lensLayer;
-        layerContext.pushLayer(
-          lensLayer,
-          paintForeground,
-          layerOffset,
-        );
-      } else {
-        _lensBackdropLayerHandle.layer = null;
-        paintForeground(layerContext, layerOffset);
-      }
-    }
-
-    // 第 3 层：圆角裁切 + 背景滤镜链（模糊/调色层与透镜折射层分离，保证 1:1 物理纹理采样）
+    // 第 3 层：圆角裁切 + 背景滤镜链
+    // 前置滤镜层与透镜折射层依次推入并立即出栈，随后在根帧缓冲上绘制表面、高光、内阴影与子组件，
+    // 避免嵌套的子 LiquidGlass（如玻璃面板内的滑块）落入父级离屏子通道引发采样坐标错位
     _clipLayerHandle.layer = context.pushClipRRect(
       needsCompositing,
       offset,
@@ -463,27 +628,46 @@ class _RenderLiquidGlass extends RenderProxyBox {
           _preLensBackdropLayerHandle.layer = preLensLayer;
           clipContext.pushLayer(
             preLensLayer,
-            (PaintingContext innerContext, Offset innerOffset) {
-              paintLensOrForeground(
-                innerContext,
-                innerOffset,
-                useBackdropKey: false,
-              );
-            },
+            (PaintingContext _, Offset _) {},
             clipOffset,
           );
         } else {
           _preLensBackdropLayerHandle.layer = null;
-          paintLensOrForeground(
-            clipContext,
-            clipOffset,
-            useBackdropKey: true,
-          );
         }
+
+        if (lensFilter != null) {
+          final lensLayer = (_lensBackdropLayerHandle.layer ??
+              BackdropFilterLayer())
+            ..filter = lensFilter
+            ..blendMode = BlendMode.srcOver
+            ..backdropKey = preLensFilter == null ? _backdropKey : null;
+          _lensBackdropLayerHandle.layer = lensLayer;
+          clipContext.pushLayer(
+            lensLayer,
+            (PaintingContext _, Offset _) {},
+            clipOffset,
+          );
+        } else {
+          _lensBackdropLayerHandle.layer = null;
+        }
+
+        paintForeground(clipContext, clipOffset);
       },
       clipBehavior: Clip.antiAlias,
       oldLayer: _clipLayerHandle.layer,
     );
+
+    if (hasBackdropTransform && _shadow != null) {
+      final deferredShadowPainter = GlassBehindPainter(
+        borderRadius: _borderRadius,
+        textDirection: _textDirection,
+        shadow: _shadow,
+      );
+      context.canvas.save();
+      context.canvas.translate(offset.dx, offset.dy);
+      deferredShadowPainter.paint(context.canvas, size);
+      context.canvas.restore();
+    }
   }
 
   @override

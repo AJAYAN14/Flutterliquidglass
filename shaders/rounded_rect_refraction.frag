@@ -12,6 +12,7 @@
 // [11]     uRefractionAmount  折射偏移强度（物理像素）
 // [12]     uDepthEffect       径向纵深感权重（0.0 关闭，1.0 开启）
 // [13..14] uScreenSize        屏幕物理像素尺寸（用于精确判定局部/全屏纹理）
+// [15]     uRotation          组件全局旋转角度（弧度，顺时针为正）
 
 uniform vec2 uSize;
 uniform vec2 uOrigin;
@@ -21,6 +22,7 @@ uniform float uRefractionHeight;
 uniform float uRefractionAmount;
 uniform float uDepthEffect;
 uniform vec2 uScreenSize;
+uniform float uRotation;
 
 uniform sampler2D uTexture;
 
@@ -81,12 +83,26 @@ void main() {
     vec2 rectSize = (uRectSize.x > 0.0 && uRectSize.y > 0.0) ? uRectSize : uSize;
     vec2 halfSize = max(rectSize * 0.5, vec2(1.0));
 
-    // 局部裁切纹理尺寸与组件尺寸一致，全屏/父层纹理则使用组件在屏幕中的物理原点
+    float cosR = cos(uRotation);
+    float sinR = sin(uRotation);
+    float absCos = abs(cosR);
+    float absSin = abs(sinR);
+    vec2 rotatedBounds = vec2(
+        rectSize.x * absCos + rectSize.y * absSin,
+        rectSize.x * absSin + rectSize.y * absCos
+    );
+
+    // 仅当纹理尺寸与组件自身（含旋转后包围盒）吻合时视为局部裁切纹理
     bool isLocalTexture =
-        uSize.x <= rectSize.x + 4.0 &&
-        uSize.y <= rectSize.y + 4.0;
+        uSize.x <= rotatedBounds.x + 8.0 &&
+        uSize.y <= rotatedBounds.y + 8.0;
     vec2 rectCenter = isLocalTexture ? (uSize * 0.5) : (uOrigin + halfSize);
-    vec2 centeredCoord = coord - rectCenter;
+    vec2 screenDelta = coord - rectCenter;
+
+    vec2 centeredCoord = vec2(
+        screenDelta.x * cosR + screenDelta.y * sinR,
+        -screenDelta.x * sinR + screenDelta.y * cosR
+    );
 
     float radius = radiusAt(centeredCoord, uCornerRadii);
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
@@ -105,6 +121,10 @@ void main() {
     float combinedLen = length(combined);
     vec2 grad = combinedLen > 1e-5 ? (combined / combinedLen) : baseGrad;
 
-    vec2 refractedCoord = coord + d * grad;
+    vec2 screenGrad = vec2(
+        grad.x * cosR - grad.y * sinR,
+        grad.x * sinR + grad.y * cosR
+    );
+    vec2 refractedCoord = coord + d * screenGrad;
     fragColor = sampleBackdrop(refractedCoord);
 }

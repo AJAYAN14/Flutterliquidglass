@@ -16,12 +16,17 @@ abstract final class LiquidGlassShaderAssets {
   /// 环境明暗双色边缘高光着色器路径。
   static const String ambientHighlight = 'shaders/ambient_highlight.frag';
 
+  /// 交互式径向发光高光着色器路径。
+  static const String interactiveHighlight =
+      'shaders/interactive_highlight.frag';
+
   /// 全部需要预加载的着色器资产列表。
   static const List<String> all = <String>[
     roundedRectRefraction,
     roundedRectRefractionDispersion,
     defaultHighlight,
     ambientHighlight,
+    interactiveHighlight,
   ];
 }
 
