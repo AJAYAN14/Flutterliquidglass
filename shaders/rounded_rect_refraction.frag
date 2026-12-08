@@ -92,8 +92,15 @@ void main() {
         rectSize.x * absSin + rectSize.y * absCos
     );
 
-    // 仅当纹理尺寸与组件自身（含旋转后包围盒）吻合时视为局部裁切纹理
+    bool isFullscreenTexture =
+        uScreenSize.x > 0.0 &&
+        uScreenSize.y > 0.0 &&
+        abs(uSize.x - uScreenSize.x) <= 4.0 &&
+        abs(uSize.y - uScreenSize.y) <= 4.0;
+
+    // 仅当纹理非全屏帧缓冲且尺寸与组件自身（含旋转后包围盒）吻合时视为局部裁切纹理
     bool isLocalTexture =
+        !isFullscreenTexture &&
         uSize.x <= rotatedBounds.x + 8.0 &&
         uSize.y <= rotatedBounds.y + 8.0;
     vec2 rectCenter = isLocalTexture ? (uSize * 0.5) : (uOrigin + halfSize);

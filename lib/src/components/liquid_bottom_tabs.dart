@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
@@ -7,6 +9,7 @@ import '../backdrop/glass_effects.dart';
 import '../backdrop/glass_highlight.dart';
 import '../backdrop/glass_shadow.dart';
 import '../backdrop/liquid_glass.dart';
+import '../backdrop/liquid_glass_painters.dart';
 import 'damped_drag_animation.dart';
 import 'interactive_highlight.dart';
 
@@ -66,10 +69,16 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
   late DampedDragAnimation _dragAnimation;
   late final AnimationController _panelOffsetController;
   late final InteractiveHighlightController _interactiveHighlight;
+  final BackdropKey _sharedBarBackdropKey = BackdropKey();
 
+  final List<int> _pressedPointers = <int>[];
+  final Map<int, Offset> _pointerPositions = <int, Offset>{};
   int? _activePointerId;
   bool _draggingIndicator = false;
+  bool _exceededTapSlop = false;
   Offset _downPosition = Offset.zero;
+  Offset _downGlobalPosition = Offset.zero;
+  double _lastDevicePixelRatio = 1.0;
 
   static final SpringDescription _panelOffsetSpring =
       SpringDescription.withDampingRatio(
@@ -104,19 +113,23 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
   @override
   void didUpdateWidget(covariant LiquidBottomTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final clampedIndex =
+        widget.selectedIndex.clamp(0, widget.items.length - 1);
     if (oldWidget.items.length != widget.items.length) {
-      final clampedIndex = widget.selectedIndex
-          .clamp(0, widget.items.length - 1)
-          .toDouble();
+      _draggingIndicator = false;
+      _activePointerId = null;
+      _pressedPointers.clear();
+      _pointerPositions.clear();
+      _exceededTapSlop = false;
+      _interactiveHighlight.release();
       _dragAnimation.dispose();
-      _dragAnimation = _createDragAnimation(clampedIndex);
+      _dragAnimation = _createDragAnimation(clampedIndex.toDouble());
       return;
     }
     if (oldWidget.selectedIndex != widget.selectedIndex &&
         !_draggingIndicator &&
-        (widget.selectedIndex.toDouble() - _dragAnimation.targetValue).abs() >
-            1e-4) {
-      _dragAnimation.animateToValue(widget.selectedIndex.toDouble());
+        (clampedIndex.toDouble() - _dragAnimation.targetValue).abs() > 1e-4) {
+      _dragAnimation.animateToValue(clampedIndex.toDouble());
     }
   }
 
@@ -144,6 +157,9 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
   }
 
   double _computePanelOffset(double maxWidth) {
+    if (maxWidth <= 0.0) {
+      return 0.0;
+    }
     final rawFraction =
         (_panelOffsetController.value / maxWidth).clamp(-1.0, 1.0);
     return 4.0 *
@@ -174,8 +190,71 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
     }
   }
 
+  void _handleIndicatorDragCancel() {
+    if (!mounted || !_draggingIndicator) return;
+    _draggingIndicator = false;
+    _activePointerId = null;
+    _pressedPointers.clear();
+    _pointerPositions.clear();
+    _finishIndicatorDrag(_lastDevicePixelRatio);
+  }
+
+  void _handleIndicatorPointerRejected(int pointer) {
+    _pointerPositions.remove(pointer);
+    if (!mounted || !_draggingIndicator || !_pressedPointers.contains(pointer)) {
+      return;
+    }
+    _pressedPointers.remove(pointer);
+    if (pointer == _activePointerId) {
+      if (_pressedPointers.isNotEmpty) {
+        final relayPointer = _pressedPointers.first;
+        _activePointerId = relayPointer;
+        final relayPos = _pointerPositions[relayPointer];
+        if (relayPos != null) {
+          _interactiveHighlight.updatePosition(relayPos);
+        }
+        return;
+      }
+      _activePointerId = null;
+      _draggingIndicator = false;
+      _finishIndicatorDrag(_lastDevicePixelRatio);
+    }
+  }
+
+  void _selectTabBySemantics(int index) {
+    final targetIndex = index.clamp(0, widget.items.length - 1);
+    if (targetIndex != widget.selectedIndex) {
+      _dragAnimation.animateToValue(targetIndex.toDouble());
+      widget.onSelected(targetIndex);
+    }
+  }
+
+  int? _tabIndexAt(
+    Offset localPosition, {
+    required double maxWidth,
+    required double tabWidth,
+    required bool isLtr,
+  }) {
+    const tabTop = (_barHeight - _indicatorHeight) * 0.5;
+    const tabBottom = tabTop + _indicatorHeight;
+    if (localPosition.dy < tabTop || localPosition.dy > tabBottom) {
+      return null;
+    }
+    final contentRight = maxWidth - _horizontalPadding;
+    if (localPosition.dx < _horizontalPadding ||
+        localPosition.dx > contentRight ||
+        tabWidth <= 0.0) {
+      return null;
+    }
+    final localX = localPosition.dx - _horizontalPadding;
+    final rawIndex = (localX / tabWidth).floor();
+    return (isLtr ? rawIndex : (widget.items.length - 1 - rawIndex))
+        .clamp(0, widget.items.length - 1);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final textDirection = Directionality.of(context);
     final isLightTheme = Theme.of(context).brightness == Brightness.light;
     final contentColor = isLightTheme ? Colors.black : Colors.white;
     final accentColor =
@@ -183,8 +262,12 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
     final containerColor = isLightTheme
         ? const Color(0xFFFAFAFA).withValues(alpha: 0.4)
         : const Color(0xFF121212).withValues(alpha: 0.4);
-    final isLtr = Directionality.of(context) == TextDirection.ltr;
+    final isLtr = textDirection == TextDirection.ltr;
     final devicePixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    _lastDevicePixelRatio = devicePixelRatio;
+    final effectiveBarBackdropKey = widget.backdropKey ?? _sharedBarBackdropKey;
+    final clampedSelectedIndex =
+        widget.selectedIndex.clamp(0, widget.items.length - 1);
 
     final listenable = Listenable.merge(<Listenable>[
       _dragAnimation,
@@ -196,101 +279,188 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
       builder: (BuildContext context, BoxConstraints constraints) {
         final maxWidth =
             constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
-        final tabWidth =
-            (maxWidth - _horizontalPadding * 2.0) / widget.items.length;
+        final tabWidth = math.max(
+          0.0,
+          (maxWidth - _horizontalPadding * 2.0) / widget.items.length,
+        );
 
-        return Listener(
+        return RawGestureDetector(
           behavior: HitTestBehavior.opaque,
-          onPointerDown: (PointerDownEvent event) {
-            if (_activePointerId != null) return;
-            _activePointerId = event.pointer;
-            _downPosition = event.localPosition;
-
-            final panelOffset = _computePanelOffset(maxWidth);
-            final indicatorLeft = _computeIndicatorLeft(
-              tabWidth: tabWidth,
-              panelOffset: panelOffset,
-              isLtr: isLtr,
-            );
-            final indicatorHitRect = Rect.fromLTWH(
-              indicatorLeft,
-              (_barHeight - _indicatorHeight) * 0.5,
-              tabWidth,
-              _indicatorHeight,
-            );
-
-            if (indicatorHitRect.contains(event.localPosition)) {
-              _draggingIndicator = true;
-              _dragAnimation.press();
-              _interactiveHighlight.press(event.localPosition);
-            } else {
-              _draggingIndicator = false;
-            }
+          gestures: <Type, GestureRecognizerFactory>{
+            _IndicatorHorizontalDragGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _IndicatorHorizontalDragGestureRecognizer>(
+              () => _IndicatorHorizontalDragGestureRecognizer(
+                canTrackPointer: (_) => _draggingIndicator,
+                onPointerRejected: _handleIndicatorPointerRejected,
+              ),
+              (_IndicatorHorizontalDragGestureRecognizer instance) {
+                instance
+                  ..canTrackPointer = ((_) => _draggingIndicator)
+                  ..onPointerRejected = _handleIndicatorPointerRejected
+                  ..onStart = (_) {}
+                  ..onUpdate = (_) {}
+                  ..onEnd = (_) {}
+                  ..onCancel = _handleIndicatorDragCancel;
+              },
+            ),
           },
-          onPointerMove: (PointerMoveEvent event) {
-            if (event.pointer != _activePointerId || !_draggingIndicator) {
-              return;
-            }
-            final dx = event.delta.dx;
-            _interactiveHighlight.updatePosition(event.localPosition);
-            if (dx == 0.0) return;
-
-            final direction = isLtr ? 1.0 : -1.0;
-            final next = (_dragAnimation.targetValue + dx / tabWidth * direction)
-                .clamp(0.0, (widget.items.length - 1).toDouble());
-            _dragAnimation.updateValue(next);
-            _panelOffsetController.value += dx;
-          },
-          onPointerUp: (PointerUpEvent event) {
-            if (event.pointer != _activePointerId) return;
-            _activePointerId = null;
-
-            if (_draggingIndicator) {
-              _draggingIndicator = false;
-              _finishIndicatorDrag(devicePixelRatio);
-              return;
-            }
-
-            // 未命中指示器时按点击手势处理，触发完整“放大 -> 飞跃 -> 回弹”序列
-            final moved = (event.localPosition - _downPosition).distance;
-            if (moved <= _tapSlop &&
-                event.localPosition.dx >= 0.0 &&
-                event.localPosition.dx <= maxWidth &&
-                event.localPosition.dy >= 0.0 &&
-                event.localPosition.dy <= _barHeight) {
-              final localX = event.localPosition.dx - _horizontalPadding;
-              final rawIndex = (localX / tabWidth).floor();
-              final targetIndex = (isLtr
-                      ? rawIndex
-                      : (widget.items.length - 1 - rawIndex))
-                  .clamp(0, widget.items.length - 1);
-              if (targetIndex != widget.selectedIndex) {
-                _dragAnimation.animateToValue(targetIndex.toDouble());
-                widget.onSelected(targetIndex);
-              }
-            }
-          },
-          onPointerCancel: (PointerCancelEvent event) {
-            if (event.pointer != _activePointerId) return;
-            _activePointerId = null;
-            if (_draggingIndicator) {
-              _draggingIndicator = false;
-              _finishIndicatorDrag(devicePixelRatio);
-            }
-          },
-          child: GestureDetector(
+          child: Listener(
             behavior: HitTestBehavior.opaque,
-            onHorizontalDragStart: (_) {},
-            onHorizontalDragUpdate: (_) {},
-            onHorizontalDragEnd: (_) {},
+            onPointerDown: (PointerDownEvent event) {
+              _pointerPositions[event.pointer] = event.localPosition;
+              if (_draggingIndicator) {
+                if (!_pressedPointers.contains(event.pointer)) {
+                  _pressedPointers.add(event.pointer);
+                }
+                return;
+              }
+              if (_activePointerId != null) return;
+
+              _activePointerId = event.pointer;
+              _downPosition = event.localPosition;
+              _downGlobalPosition = event.position;
+              _exceededTapSlop = false;
+
+              final panelOffset = _computePanelOffset(maxWidth);
+              final indicatorLeft = _computeIndicatorLeft(
+                tabWidth: tabWidth,
+                panelOffset: panelOffset,
+                isLtr: isLtr,
+              );
+              final indicatorHitRect = Rect.fromLTWH(
+                indicatorLeft,
+                (_barHeight - _indicatorHeight) * 0.5,
+                tabWidth,
+                _indicatorHeight,
+              );
+
+              if (indicatorHitRect.contains(event.localPosition)) {
+                _draggingIndicator = true;
+                _pressedPointers
+                  ..clear()
+                  ..add(event.pointer);
+                _dragAnimation.press();
+                _interactiveHighlight.press(event.localPosition);
+              } else {
+                _draggingIndicator = false;
+              }
+            },
+            onPointerMove: (PointerMoveEvent event) {
+              _pointerPositions[event.pointer] = event.localPosition;
+              if (!_draggingIndicator) {
+                if (event.pointer == _activePointerId && !_exceededTapSlop) {
+                  final localMoved =
+                      (event.localPosition - _downPosition).distance;
+                  final globalMoved =
+                      (event.position - _downGlobalPosition).distance;
+                  if (localMoved > _tapSlop || globalMoved > _tapSlop) {
+                    _exceededTapSlop = true;
+                  }
+                }
+                return;
+              }
+              if (event.pointer != _activePointerId) return;
+
+              final dx = event.delta.dx;
+              _interactiveHighlight.updatePosition(event.localPosition);
+              if (dx == 0.0 || tabWidth <= 0.0) return;
+
+              final direction = isLtr ? 1.0 : -1.0;
+              final next =
+                  (_dragAnimation.targetValue + dx / tabWidth * direction)
+                      .clamp(0.0, (widget.items.length - 1).toDouble());
+              _dragAnimation.updateValue(next);
+              _panelOffsetController.value += dx;
+            },
+            onPointerUp: (PointerUpEvent event) {
+              final lastKnownPos =
+                  _pointerPositions.remove(event.pointer) ?? event.localPosition;
+              if (_draggingIndicator) {
+                _pressedPointers.remove(event.pointer);
+                if (event.pointer == _activePointerId) {
+                  if (_pressedPointers.isNotEmpty) {
+                    final relayPointer = _pressedPointers.first;
+                    _activePointerId = relayPointer;
+                    final relayPos = _pointerPositions[relayPointer];
+                    if (relayPos != null) {
+                      _interactiveHighlight.updatePosition(relayPos);
+                    }
+                    return;
+                  }
+                  _activePointerId = null;
+                  _draggingIndicator = false;
+                  _finishIndicatorDrag(devicePixelRatio);
+                }
+                return;
+              }
+
+              if (event.pointer != _activePointerId) return;
+              _activePointerId = null;
+
+              final localMoved = (lastKnownPos - _downPosition).distance;
+              final globalMoved =
+                  (event.position - _downGlobalPosition).distance;
+              if (_exceededTapSlop ||
+                  localMoved > _tapSlop ||
+                  globalMoved > _tapSlop) {
+                return;
+              }
+
+              // 校验落指与抬指均处于同一 56dp Tab 单元内后，触发“放大 -> 飞跃 -> 回弹”序列
+              final downIndex = _tabIndexAt(
+                _downPosition,
+                maxWidth: maxWidth,
+                tabWidth: tabWidth,
+                isLtr: isLtr,
+              );
+              final upIndex = _tabIndexAt(
+                lastKnownPos,
+                maxWidth: maxWidth,
+                tabWidth: tabWidth,
+                isLtr: isLtr,
+              );
+              if (downIndex != null &&
+                  upIndex == downIndex &&
+                  downIndex != widget.selectedIndex) {
+                _dragAnimation.animateToValue(downIndex.toDouble());
+                widget.onSelected(downIndex);
+              }
+            },
+            onPointerCancel: (PointerCancelEvent event) {
+              _pointerPositions.remove(event.pointer);
+              if (_draggingIndicator) {
+                _pressedPointers.remove(event.pointer);
+                if (event.pointer == _activePointerId) {
+                  if (_pressedPointers.isNotEmpty) {
+                    final relayPointer = _pressedPointers.first;
+                    _activePointerId = relayPointer;
+                    final relayPos = _pointerPositions[relayPointer];
+                    if (relayPos != null) {
+                      _interactiveHighlight.updatePosition(relayPos);
+                    }
+                    return;
+                  }
+                  _activePointerId = null;
+                  _draggingIndicator = false;
+                  _finishIndicatorDrag(devicePixelRatio);
+                }
+                return;
+              }
+              if (event.pointer == _activePointerId) {
+                _activePointerId = null;
+              }
+            },
             child: AnimatedBuilder(
               animation: listenable,
               builder: (BuildContext context, _) {
                 final progress = _dragAnimation.pressProgress;
                 final panelOffset = _computePanelOffset(maxWidth);
 
+                final maxBarScale =
+                    maxWidth > 0.0 ? 1.0 + 16.0 / maxWidth : 1.0;
                 final barScale =
-                    ui.lerpDouble(1.0, 1.0 + 16.0 / maxWidth, progress) ?? 1.0;
+                    ui.lerpDouble(1.0, maxBarScale, progress) ?? 1.0;
                 final itemScale = ui.lerpDouble(1.0, 1.2, progress) ?? 1.0;
 
                 final v = _dragAnimation.velocity / 10.0;
@@ -305,7 +475,7 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                   isLtr: isLtr,
                 );
 
-                // 计算与指示器仿射变换完全一致的胶囊裁切区域
+                // 计算与指示器仿射变换完全一致的胶囊裁切区域（窄 Tab 下圆角钳制至短边一半）
                 final indicatorCenter = Offset(
                   indicatorLeft + tabWidth * 0.5,
                   _barHeight * 0.5,
@@ -313,6 +483,8 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                 final scaledIndicatorWidth = tabWidth * indicatorScaleX;
                 final scaledIndicatorHeight =
                     _indicatorHeight * indicatorScaleY;
+                final capsuleRadius =
+                    math.max(0.0, math.min(tabWidth, _indicatorHeight) * 0.5);
                 final transformedCapsule = RRect.fromRectAndRadius(
                   Rect.fromCenter(
                     center: indicatorCenter,
@@ -320,8 +492,8 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                     height: scaledIndicatorHeight,
                   ),
                   Radius.elliptical(
-                    _indicatorHeight * 0.5 * indicatorScaleX,
-                    _indicatorHeight * 0.5 * indicatorScaleY,
+                    capsuleRadius * indicatorScaleX,
+                    capsuleRadius * indicatorScaleY,
                   ),
                 );
 
@@ -345,6 +517,22 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                     clipBehavior: Clip.none,
                     alignment: Alignment.centerLeft,
                     children: <Widget>[
+                      // 第 1 层外阴影：置于反向裁切外层，防止指示器放大跨越底栏边界时被挖空
+                      Transform(
+                        alignment: Alignment.center,
+                        transform: barMatrix,
+                        child: CustomPaint(
+                          size: Size(maxWidth, _barHeight),
+                          painter: GlassBehindPainter(
+                            borderRadius: const BorderRadius.all(
+                              Radius.circular(_barHeight * 0.5),
+                            ),
+                            textDirection: textDirection,
+                            shadow: GlassShadow.standard,
+                          ),
+                        ),
+                      ),
+
                       // 第 1 层：胶囊外部的 64dp 底栏毛玻璃底板与常规色彩标签（挖空指示器区域，避免遮挡底层壁纸）
                       ClipPath(
                         clipper: _IndicatorMaskClipper(
@@ -366,7 +554,7 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                               ),
                             ),
                             highlight: GlassHighlight.standard,
-                            shadow: GlassShadow.standard,
+                            shadow: null,
                             surfaceColor: containerColor,
                             onDrawSurface: (Canvas canvas, Size size) {
                               _interactiveHighlight.paint(
@@ -378,7 +566,7 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                                 ),
                               );
                             },
-                            backdropKey: widget.backdropKey,
+                            backdropKey: effectiveBarBackdropKey,
                             child: SizedBox(
                               width: maxWidth,
                               height: _barHeight,
@@ -387,10 +575,11 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                                     const EdgeInsets.all(_horizontalPadding),
                                 child: _TabsRow(
                                   items: widget.items,
-                                  selectedIndex: widget.selectedIndex,
+                                  selectedIndex: clampedSelectedIndex,
                                   color: contentColor,
                                   scale: 1.0,
                                   includeSemantics: true,
+                                  onTabTap: _selectTabBySemantics,
                                 ),
                               ),
                             ),
@@ -426,7 +615,7 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                                   highlight: GlassHighlight.standard.copyWith(
                                     alpha: progress,
                                   ),
-                                  shadow: GlassShadow.standard,
+                                  shadow: null,
                                   surfaceColor: containerColor,
                                   onDrawSurface: (Canvas canvas, Size size) {
                                     _interactiveHighlight.paint(
@@ -438,7 +627,7 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                                       ),
                                     );
                                   },
-                                  backdropKey: widget.backdropKey,
+                                  backdropKey: effectiveBarBackdropKey,
                                   child: SizedBox(
                                     width: maxWidth,
                                     height: _indicatorHeight,
@@ -448,7 +637,7 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                                       ),
                                       child: _TabsRow(
                                         items: widget.items,
-                                        selectedIndex: widget.selectedIndex,
+                                        selectedIndex: clampedSelectedIndex,
                                         color: accentColor,
                                         scale: itemScale,
                                         includeSemantics: false,
@@ -536,6 +725,7 @@ class _TabsRow extends StatelessWidget {
     required this.color,
     required this.scale,
     required this.includeSemantics,
+    this.onTabTap,
   });
 
   final List<LiquidBottomTabItem> items;
@@ -543,6 +733,7 @@ class _TabsRow extends StatelessWidget {
   final Color color;
   final double scale;
   final bool includeSemantics;
+  final ValueChanged<int>? onTabTap;
 
   @override
   Widget build(BuildContext context) {
@@ -557,6 +748,7 @@ class _TabsRow extends StatelessWidget {
               color: color,
               scale: scale,
               includeSemantics: includeSemantics,
+              onTap: onTabTap == null ? null : () => onTabTap!(i),
             ),
           ),
       ],
@@ -571,6 +763,7 @@ class _TabCell extends StatelessWidget {
     required this.color,
     required this.scale,
     required this.includeSemantics,
+    this.onTap,
   });
 
   final LiquidBottomTabItem item;
@@ -578,6 +771,7 @@ class _TabCell extends StatelessWidget {
   final Color color;
   final double scale;
   final bool includeSemantics;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -592,7 +786,13 @@ class _TabCell extends StatelessWidget {
             item.label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12.0, color: color),
+            // 显式指定紧凑行高与零字距，避免 Material 3 默认排版在 1.2x 按压放大时超出 56dp 胶囊
+            style: TextStyle(
+              fontSize: 12.0,
+              height: 1.18,
+              letterSpacing: 0.0,
+              color: color,
+            ),
           ),
         ],
       ),
@@ -605,9 +805,60 @@ class _TabCell extends StatelessWidget {
     return Semantics(
       selected: isSelected,
       button: true,
+      excludeSemantics: true,
       label: item.label,
+      onTap: onTap,
       child: content,
     );
+  }
+}
+
+final class _IndicatorHorizontalDragGestureRecognizer
+    extends HorizontalDragGestureRecognizer {
+  _IndicatorHorizontalDragGestureRecognizer({
+    required this.canTrackPointer,
+    this.onPointerRejected,
+  });
+
+  bool Function(PointerDownEvent event) canTrackPointer;
+  ValueChanged<int>? onPointerRejected;
+  int _trackedCount = 0;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) {
+    if (event is PointerDownEvent && !canTrackPointer(event)) {
+      return false;
+    }
+    return super.isPointerAllowed(event);
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _trackedCount++;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    super.rejectGesture(pointer);
+    // 多指追踪期间单个指针败北时同步移除该指针，避免被外层滚动容器接管后反过来拖拽指示器
+    if (_trackedCount > 0) {
+      onPointerRejected?.call(pointer);
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _trackedCount = 0;
+    super.didStopTrackingLastPointer(pointer);
+  }
+
+  @override
+  void handleNonAllowedPointer(PointerDownEvent event) {
+    // 仅在尚未追踪任何指针时拒绝，避免副指针被过滤时连带取消活动拖拽
+    if (_trackedCount == 0) {
+      super.handleNonAllowedPointer(event);
+    }
   }
 }
 

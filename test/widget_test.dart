@@ -1,4 +1,8 @@
+import 'dart:ui' show Tristate;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter_liquid_glass/catalog/destinations/adaptive_luminance_glass_page.dart';
 import 'package:flutter_liquid_glass/catalog/destinations/dialog_page.dart';
 import 'package:flutter_liquid_glass/catalog/destinations/magnifier_page.dart';
 import 'package:flutter_liquid_glass/catalog/home_page.dart';
@@ -343,6 +347,460 @@ void main() {
     expect(selectedIndex, 2);
   });
 
+  testWidgets('LiquidBottomTabs 第 2 层无阴影污染、第 1/2 层共享 BackdropKey 且第 3 层不共享', (
+    WidgetTester tester,
+  ) async {
+    const items = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 308.0,
+              child: LiquidBottomTabs(
+                key: const Key('layer_check_tabs'),
+                items: items,
+                selectedIndex: 0,
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final tabs = find.byKey(const Key('layer_check_tabs'));
+    final glasses = tester
+        .widgetList<LiquidGlass>(
+          find.descendant(of: tabs, matching: find.byType(LiquidGlass)),
+        )
+        .toList();
+
+    expect(glasses.length, 3);
+    // 第 1 层外阴影已剥离至反向裁切外侧，第 2 层显式关闭阴影
+    expect(glasses[0].shadow, isNull);
+    expect(glasses[1].shadow, isNull);
+    expect(glasses[2].shadow, isNotNull);
+
+    // 第 1 层与第 2 层互斥共享同一非空 BackdropKey，第 3 层保持 null
+    expect(glasses[0].backdropKey, isNotNull);
+    expect(identical(glasses[0].backdropKey, glasses[1].backdropKey), isTrue);
+    expect(glasses[2].backdropKey, isNull);
+  });
+
+  testWidgets('LiquidBottomTabs 在窄 Tab 与按压态下不溢出且胶囊圆角正确钳制', (
+    WidgetTester tester,
+  ) async {
+    const items = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 4'),
+    ];
+
+    // width = 200.0 -> tabWidth = (200 - 8) / 4 = 48.0 < 56.0
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(useMaterial3: true),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 200.0,
+              child: LiquidBottomTabs(
+                key: const Key('narrow_tabs'),
+                items: items,
+                selectedIndex: 0,
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final tabs = find.byKey(const Key('narrow_tabs'));
+    expect(tester.takeException(), isNull);
+
+    // 按压第 1 个指示器进入 1.2x 内容放大态，不应触发任何排版溢出异常
+    final gesture = await tester.startGesture(
+      tester.getTopLeft(tabs) + const Offset(28.0, 32.0),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(tester.takeException(), isNull);
+
+    // 检查文本显式脱离 Material 3 默认行高与字距
+    final labelText = tester.widget<Text>(find.text('标签页 1').first);
+    expect(labelText.style?.height, 1.18);
+    expect(labelText.style?.letterSpacing, 0.0);
+
+    // 校验第 2 层正向 ClipPath 胶囊宽度受窄 Tab 宽度控制
+    final clipPaths = tester
+        .widgetList<ClipPath>(
+          find.descendant(of: tabs, matching: find.byType(ClipPath)),
+        )
+        .toList();
+    expect(clipPaths.length, 2);
+    final innerClipRect =
+        clipPaths[1].clipper!.getClip(const Size(200.0, 64.0)).getBounds();
+    expect(innerClipRect.height, greaterThan(56.0));
+    expect(innerClipRect.width, lessThan(innerClipRect.height));
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('LiquidBottomTabs 嵌套于 ListView 与 PageView 时手势竞争与退让正确', (
+    WidgetTester tester,
+  ) async {
+    var selectedIndex = 0;
+    const items = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+    ];
+
+    // 1. 嵌套于垂直 ListView：从指示器上竖向滑动后，列表滚动且指示器取消拖拽回弹
+    final scrollController = ScrollController();
+    addTearDown(scrollController.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            controller: scrollController,
+            children: <Widget>[
+              const SizedBox(height: 100.0),
+              Center(
+                child: SizedBox(
+                  width: 308.0,
+                  child: StatefulBuilder(
+                    builder: (BuildContext context, StateSetter setState) {
+                      return LiquidBottomTabs(
+                        key: const Key('listview_tabs'),
+                        items: items,
+                        selectedIndex: selectedIndex,
+                        onSelected: (int i) => setState(() => selectedIndex = i),
+                      );
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 1000.0),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final listTabs = find.byKey(const Key('listview_tabs'));
+    final listGesture = await tester.startGesture(
+      tester.getTopLeft(listTabs) + const Offset(54.0, 32.0),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    await listGesture.moveBy(const Offset(0.0, -40.0));
+    await tester.pump();
+    await listGesture.moveBy(const Offset(0.0, -80.0));
+    await tester.pump();
+    await listGesture.up();
+    await tester.pumpAndSettle();
+
+    expect(scrollController.offset, greaterThan(50.0));
+    expect(selectedIndex, 0);
+    // 确认指示器已完全释放回到静止态（第 3 层透镜与外阴影关闭）
+    final settledGlasses = tester
+        .widgetList<LiquidGlass>(
+          find.descendant(of: listTabs, matching: find.byType(LiquidGlass)),
+        )
+        .toList();
+    expect(settledGlasses[2].effects.lens.isEnabled, isFalse);
+
+    // 2. 嵌套于横向 PageView：非指示器横向滑翻页，指示器横向滑切换标签而不翻页
+    final pageController = PageController();
+    addTearDown(pageController.dispose);
+    selectedIndex = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 320.0,
+              height: 200.0,
+              child: PageView(
+                controller: pageController,
+                children: <Widget>[
+                  Center(
+                    child: SizedBox(
+                      width: 308.0,
+                      child: StatefulBuilder(
+                        builder: (BuildContext context, StateSetter setState) {
+                          return LiquidBottomTabs(
+                            key: const Key('pageview_tabs'),
+                            items: items,
+                            selectedIndex: selectedIndex,
+                            onSelected: (int i) =>
+                                setState(() => selectedIndex = i),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  const Center(child: Text('第二页')),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final pageTabs = find.byKey(const Key('pageview_tabs'));
+    final pageTabsTopLeft = tester.getTopLeft(pageTabs);
+
+    // 从第 1 个指示器向右拖拽 100dp：指示器切换至 index 1，PageView 不翻页
+    await tester.dragFrom(
+      pageTabsTopLeft + const Offset(54.0, 32.0),
+      const Offset(100.0, 0.0),
+    );
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 1);
+    expect(pageController.page, closeTo(0.0, 0.01));
+
+    // 从非指示器区域（第 3 个 Tab，x = 254）向左滑动 200dp：驱动 PageView 翻至第二页且不误触标签切换
+    await tester.dragFrom(
+      pageTabsTopLeft + const Offset(254.0, 32.0),
+      const Offset(-200.0, 0.0),
+    );
+    await tester.pumpAndSettle();
+    expect(pageController.page, closeTo(1.0, 0.01));
+    expect(selectedIndex, 1);
+  });
+
+  testWidgets('LiquidBottomTabs 非指示器边界校验、多指接力、无障碍点击与越界索引钳制正确', (
+    WidgetTester tester,
+  ) async {
+    var selectedIndex = 0;
+    const items = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+    ];
+
+    late StateSetter outerSetState;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                outerSetState = setState;
+                return SizedBox(
+                  width: 308.0,
+                  child: LiquidBottomTabs(
+                    key: const Key('edge_tabs'),
+                    items: items,
+                    selectedIndex: selectedIndex,
+                    onSelected: (int i) => setState(() => selectedIndex = i),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final tabs = find.byKey(const Key('edge_tabs'));
+    final topLeft = tester.getTopLeft(tabs);
+
+    // 1. 纵向 4dp 外边距内点击（dy = 2.0）不应触发切换
+    await tester.tapAt(topLeft + const Offset(254.0, 2.0));
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 0);
+
+    // 2. 跨 Tab 边界短距斜滑（落指 Tab 2 左侧 x=202，右移 4dp 至 Tab 3 x=206）不应误切换
+    final boundaryTap = await tester.startGesture(
+      topLeft + const Offset(202.0, 32.0),
+    );
+    await boundaryTap.moveBy(const Offset(4.0, 0.0));
+    await boundaryTap.up();
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 0);
+
+    // 3. 多指接力拖拽：主指拖动一半后副指按下、主指抬起不中断，副指继续拖至 Tab 3 后松手
+    final finger1 = await tester.startGesture(
+      topLeft + const Offset(54.0, 32.0),
+    );
+    await tester.pump(const Duration(milliseconds: 32));
+    await finger1.moveBy(const Offset(90.0, 0.0));
+    await tester.pump();
+
+    final finger2 = await tester.startGesture(
+      topLeft + const Offset(154.0, 32.0),
+    );
+    await tester.pump();
+    await finger1.up();
+    await tester.pump();
+    expect(selectedIndex, 0);
+
+    await finger2.moveBy(const Offset(110.0, 0.0));
+    await tester.pump();
+    await finger2.up();
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 2);
+
+    // 4. 无障碍 Semantics.onTap 可触发切换，且越界 selectedIndex 时语义选中状态与钳制索引一致
+    final semanticsHandle = tester.ensureSemantics();
+    final tab1Node = tester.getSemantics(find.bySemanticsLabel('标签页 1'));
+    expect(tab1Node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    tab1Node.owner!.performAction(tab1Node.id, SemanticsAction.tap);
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 0);
+
+    // 5. 外部传入越界 selectedIndex 时稳定钳制，无异常抛出且无障碍选中态正确映射
+    outerSetState(() => selectedIndex = 99);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel('标签页 3'))
+          .flagsCollection
+          .isSelected,
+      Tristate.isTrue,
+    );
+    outerSetState(() => selectedIndex = -5);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .getSemantics(find.bySemanticsLabel('标签页 1'))
+          .flagsCollection
+          .isSelected,
+      Tristate.isTrue,
+    );
+    semanticsHandle.dispose();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('LiquidBottomTabs 极窄宽度、多指滚动竞技场隔离与拖拽中增减标签不异常', (
+    WidgetTester tester,
+  ) async {
+    const items3 = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+    ];
+    const items4 = <LiquidBottomTabItem>[
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 1'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 2'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 3'),
+      LiquidBottomTabItem(icon: Icons.flight, label: '标签页 4'),
+    ];
+
+    // 1. 零宽度与极小宽度（< 8dp）不触发负数宽度断言或 NaN 异常
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: <Widget>[
+              SizedBox(
+                width: 0.0,
+                child: LiquidBottomTabs(
+                  items: items3,
+                  selectedIndex: 0,
+                  onSelected: (_) {},
+                ),
+              ),
+              SizedBox(
+                width: 4.0,
+                child: LiquidBottomTabs(
+                  items: items3,
+                  selectedIndex: 0,
+                  onSelected: (_) {},
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 2. 嵌套于 ListView 时，主指按住指示器、副指竖向滚动 ListView 胜出后，主指抬起不应让副指反过来劫持指示器
+    var selectedIndex = 0;
+    var activeItems = items3;
+    final scrollController = ScrollController();
+    addTearDown(scrollController.dispose);
+    late StateSetter hostSetState;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            controller: scrollController,
+            children: <Widget>[
+              const SizedBox(height: 100.0),
+              Center(
+                child: SizedBox(
+                  width: 308.0,
+                  child: StatefulBuilder(
+                    builder: (BuildContext context, StateSetter setState) {
+                      hostSetState = setState;
+                      return LiquidBottomTabs(
+                        key: const Key('isolation_tabs'),
+                        items: activeItems,
+                        selectedIndex: selectedIndex,
+                        onSelected: (int i) => setState(() => selectedIndex = i),
+                      );
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 1000.0),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final tabs = find.byKey(const Key('isolation_tabs'));
+    final topLeft = tester.getTopLeft(tabs);
+
+    final finger1 = await tester.startGesture(topLeft + const Offset(54.0, 32.0));
+    await tester.pump(const Duration(milliseconds: 32));
+
+    final finger2 = await tester.startGesture(topLeft + const Offset(254.0, 32.0));
+    await tester.pump();
+    await finger2.moveBy(const Offset(0.0, -40.0));
+    await tester.pump();
+    await finger2.moveBy(const Offset(0.0, -60.0));
+    await tester.pump();
+    expect(scrollController.offset, greaterThan(10.0));
+
+    // 主指抬起后，副指继续斜向大距离移动应仅滚动列表，不应切换或拖拽指示器
+    await finger1.up();
+    await tester.pump();
+    await finger2.moveBy(const Offset(-160.0, -40.0));
+    await tester.pump();
+    await finger2.up();
+    await tester.pumpAndSettle();
+    expect(selectedIndex, 0);
+
+    // 3. 指示器按压拖拽过程中外部动态增减 items 数量，应安全重置拖拽态与高光
+    final dragDuringRebuild =
+        await tester.startGesture(topLeft + const Offset(54.0, 32.0));
+    await tester.pump(const Duration(milliseconds: 32));
+    hostSetState(() => activeItems = items4);
+    await tester.pump();
+    await dragDuringRebuild.up();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('GlassPlaygroundPage 初始参数、折叠面板、拖拽复位与色散开关正确', (
     WidgetTester tester,
   ) async {
@@ -594,5 +1052,85 @@ void main() {
     await tester.drag(find.byType(ListView), const Offset(0.0, -300.0));
     await tester.pumpAndSettle();
     expect(find.byType(LiquidGlass), findsWidgets);
+  });
+
+  testWidgets('AdaptiveLuminanceGlassPage 入口导航、主题初态、光学参数与中央固定穿透滚动正确', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(412.0, 915.0);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 1. 从目录首页可正常导航进入自适应亮度玻璃演示页
+    await tester.pumpWidget(const LiquidGlassCatalogApp());
+    await tester.pumpAndSettle();
+
+    final entry = find.text('自适应亮度玻璃 (Adaptive luminance glass)');
+    await tester.scrollUntilVisible(entry, 200.0);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byKey(const Key('adaptive_luminance_list'));
+    final glassFinder = find.byType(LiquidGlass);
+    expect(listFinder, findsOneWidget);
+    expect(glassFinder, findsOneWidget);
+    expect(tester.getSize(glassFinder), const Size(160.0, 160.0));
+    expect(find.byType(Image), findsNothing);
+
+    // 2. 验证浅色主题初始状态与所有光学参数
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.light, useMaterial3: true),
+        home: const AdaptiveLuminanceGlassPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final lightGlass = tester.widget<LiquidGlass>(glassFinder);
+    expect(lightGlass.borderRadius, BorderRadius.circular(24.0));
+    expect(lightGlass.effects.colorControls.brightness, closeTo(0.5, 1e-6));
+    expect(lightGlass.effects.colorControls.contrast, closeTo(0.0, 1e-6));
+    expect(lightGlass.effects.colorControls.saturation, closeTo(1.5, 1e-6));
+    expect(lightGlass.effects.blur.radius, closeTo(16.0, 1e-6));
+    expect(lightGlass.effects.lens.refractionHeight, 24.0);
+    expect(lightGlass.effects.lens.refractionAmount, 80.0);
+    expect(lightGlass.effects.lens.enableDepthEffect, isTrue);
+    expect(lightGlass.effects.lens.enableChromaticAberration, isFalse);
+    expect(lightGlass.highlight, GlassHighlight.plain);
+    expect(lightGlass.shadow, GlassShadow.standard);
+
+    expect(find.text('亮度:\n1.0'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('亮度:\n1.0')).style?.color, Colors.black);
+
+    // 3. 验证从中央玻璃正上方滑动时，事件穿透到底层列表滚动且玻璃始终固定在屏幕正中央
+    final initialGlassCenter = tester.getCenter(glassFinder);
+    expect(initialGlassCenter.dx, closeTo(412.0 * 0.5, 1e-3));
+    expect(initialGlassCenter.dy, closeTo(915.0 * 0.5, 1e-3));
+
+    final scrollable = tester.widget<ListView>(listFinder);
+    final initialScrollOffset = scrollable.controller?.offset ?? 0.0;
+    await tester.dragFrom(initialGlassCenter, const Offset(0.0, -500.0));
+    await tester.pumpAndSettle();
+
+    expect(scrollable.controller!.offset, greaterThan(initialScrollOffset + 300.0));
+    expect(tester.getCenter(glassFinder), initialGlassCenter);
+    expect(tester.takeException(), isNull);
+
+    // 4. 验证深色主题初始状态（0.0 亮度、2.0dp 模糊、-0.2 亮度偏移、白色文本）
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
+        home: const AdaptiveLuminanceGlassPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final darkGlass = tester.widget<LiquidGlass>(glassFinder);
+    expect(darkGlass.effects.colorControls.brightness, closeTo(-0.2, 1e-6));
+    expect(darkGlass.effects.colorControls.contrast, closeTo(1.0, 1e-6));
+    expect(darkGlass.effects.colorControls.saturation, closeTo(1.5, 1e-6));
+    expect(darkGlass.effects.blur.radius, closeTo(2.0, 1e-6));
+    expect(find.text('亮度:\n0.0'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('亮度:\n0.0')).style?.color, Colors.white);
   });
 }

@@ -1,4 +1,7 @@
-import 'package:flutter/painting.dart';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_liquid_glass/catalog/destinations/adaptive_luminance_glass_page.dart';
 import 'package:flutter_liquid_glass/flutter_liquid_glass.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -180,6 +183,71 @@ void main() {
       expect(values[6], 96.0);
       expect(values[7], 200.0);
       expect(values[8], 0.0);
+    });
+  });
+
+  group('AdaptiveLuminanceMath 公式与采样计算', () {
+    test('mapSignedCurve 与 resolveGlassParams 严格匹配保号二次曲线及分段插值公式', () {
+      expect(AdaptiveLuminanceMath.mapSignedCurve(0.0), closeTo(-1.0, 1e-6));
+      expect(AdaptiveLuminanceMath.mapSignedCurve(0.25), closeTo(-0.25, 1e-6));
+      expect(AdaptiveLuminanceMath.mapSignedCurve(0.5), closeTo(0.0, 1e-6));
+      expect(AdaptiveLuminanceMath.mapSignedCurve(0.75), closeTo(0.25, 1e-6));
+      expect(AdaptiveLuminanceMath.mapSignedCurve(1.0), closeTo(1.0, 1e-6));
+
+      // 极暗背景（luminance = 0.0 -> l = -1.0）
+      final dark = AdaptiveLuminanceMath.resolveGlassParams(0.0);
+      expect(dark.brightness, closeTo(-0.2, 1e-6));
+      expect(dark.contrast, closeTo(1.0, 1e-6));
+      expect(dark.saturation, closeTo(1.5, 1e-6));
+      expect(dark.blurRadius, closeTo(2.0, 1e-6));
+      expect(dark.refractionHeight, 24.0);
+      expect(dark.refractionAmount, 80.0);
+
+      // 中性灰度背景（luminance = 0.5 -> l = 0.0）
+      final mid = AdaptiveLuminanceMath.resolveGlassParams(0.5);
+      expect(mid.brightness, closeTo(0.1, 1e-6));
+      expect(mid.contrast, closeTo(1.0, 1e-6));
+      expect(mid.blurRadius, closeTo(8.0, 1e-6));
+
+      // 中亮背景（luminance = 0.75 -> l = 0.25）
+      final midLight = AdaptiveLuminanceMath.resolveGlassParams(0.75);
+      expect(midLight.brightness, closeTo(0.2, 1e-6));
+      expect(midLight.contrast, closeTo(0.75, 1e-6));
+      expect(midLight.blurRadius, closeTo(10.0, 1e-6));
+
+      // 极亮背景（luminance = 1.0 -> l = 1.0）
+      final light = AdaptiveLuminanceMath.resolveGlassParams(1.0);
+      expect(light.brightness, closeTo(0.5, 1e-6));
+      expect(light.contrast, closeTo(0.0, 1e-6));
+      expect(light.saturation, closeTo(1.5, 1e-6));
+      expect(light.blurRadius, closeTo(16.0, 1e-6));
+    });
+
+    test('computeAverageLuminanceFromRgba、文字颜色阈值与文案格式化正确', () {
+      // 25 像素混合测试：10 个纯白 (255,255,255) + 15 个纯绿 (0,255,0)
+      final bytes = Uint8List(25 * 4);
+      for (var i = 0; i < 25; i++) {
+        final offset = i * 4;
+        if (i < 10) {
+          bytes[offset] = 255;
+          bytes[offset + 1] = 255;
+          bytes[offset + 2] = 255;
+          bytes[offset + 3] = 255;
+        } else {
+          bytes[offset] = 0;
+          bytes[offset + 1] = 255;
+          bytes[offset + 2] = 0;
+          bytes[offset + 3] = 255;
+        }
+      }
+      final avg = AdaptiveLuminanceMath.computeAverageLuminanceFromRgba(bytes);
+      final expected = (10 * 1.0 + 15 * 0.7152) / 25.0;
+      expect(avg, closeTo(expected, 1e-6));
+
+      expect(AdaptiveLuminanceMath.targetContentColor(0.5), Colors.white);
+      expect(AdaptiveLuminanceMath.targetContentColor(0.501), Colors.black);
+      expect(AdaptiveLuminanceMath.formatLuminanceLabel(1.0), '亮度:\n1.0');
+      expect(AdaptiveLuminanceMath.formatLuminanceLabel(0.534), '亮度:\n0.53');
     });
   });
 }

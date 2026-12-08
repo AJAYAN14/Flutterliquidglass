@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'destinations/adaptive_luminance_glass_page.dart';
 import 'destinations/bottom_tabs_page.dart';
 import 'destinations/buttons_page.dart';
 import 'destinations/dialog_page.dart';
@@ -86,6 +87,12 @@ class CatalogHomePage extends StatelessWidget {
                 label: '玻璃游乐场 (Glass playground)',
                 contentColor: contentColor,
                 onTap: () => _open(context, const GlassPlaygroundPage()),
+              ),
+              _CatalogListItem(
+                label: '自适应亮度玻璃 (Adaptive luminance glass)',
+                contentColor: contentColor,
+                onTap: () =>
+                    _open(context, const AdaptiveLuminanceGlassPage()),
               ),
               _CatalogListItem(
                 label: '渐进式模糊 (Progressive blur)',
